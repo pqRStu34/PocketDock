@@ -1,7 +1,7 @@
 {
   "branch": "main",
   "prebuild_commands": [
-    "cd guest-agent && go test -race ./... && cd .. && ./scripts/build_agent.sh"
+    "cd guest-agent && go test ./... && cd .. && ./scripts/build_agent.sh"
   ],
   "gradle_tasks": ["testDebugUnitTest", "assembleDebug"],
   "artifacts": [

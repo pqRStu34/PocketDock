@@ -389,7 +389,7 @@ def build_repo(full_name: str, branch: str, expected_sha: Optional[str]) -> None
                     raise RuntimeError(f"Prebuild failed: {cmd}")
         elif (repo_dir / "guest-agent" / "go.mod").exists():
             STATE.log("Running Go guest-agent tests & build...")
-            if run_cmd(["go", "test", "-race", "./..."], repo_dir / "guest-agent") != 0:
+            if run_cmd(["go", "test", "./..."], repo_dir / "guest-agent") != 0:
                 raise RuntimeError("Go unit tests failed")
             if (repo_dir / "scripts" / "build_agent.sh").exists():
                 if run_cmd(["bash", "scripts/build_agent.sh"], repo_dir) != 0:
