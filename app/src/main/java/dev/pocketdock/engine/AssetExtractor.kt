@@ -64,13 +64,23 @@ class AssetExtractor(private val context: Context) {
         val vmDir = File(context.filesDir, "vm").apply { mkdirs() }
         val current = resolvePaths()
 
-        if (!current.kernel.exists() && assetExists("vm/vmlinuz")) {
+        val bundledManifest = readAssetText("vm/manifest.json")
+        val localManifestFile = File(vmDir, "manifest.json")
+        val localManifest = if (localManifestFile.exists()) localManifestFile.readText() else null
+        val manifestChanged = bundledManifest != null && bundledManifest != localManifest
+
+        val usingRuntimeKernel = current.kernel.startsWith(runtimeManager.vmRuntimeDir)
+        if ((!current.kernel.exists() || (manifestChanged && !usingRuntimeKernel)) && assetExists("vm/vmlinuz")) {
             onProgress("Extracting Linux kernel...")
             copyAsset("vm/vmlinuz", File(vmDir, "vmlinuz"))
         }
-        if (!current.initramfs.exists() && assetExists("vm/initramfs")) {
+        val usingRuntimeInitrd = current.initramfs.startsWith(runtimeManager.vmRuntimeDir)
+        if ((!current.initramfs.exists() || (manifestChanged && !usingRuntimeInitrd)) && assetExists("vm/initramfs")) {
             onProgress("Extracting initramfs...")
             copyAsset("vm/initramfs", File(vmDir, "initramfs"))
+        }
+        if (manifestChanged && bundledManifest != null) {
+            localManifestFile.writeText(bundledManifest)
         }
         if (!current.baseImage.exists()) {
             when {
@@ -92,6 +102,12 @@ class AssetExtractor(private val context: Context) {
             resolved.baseImage.copyTo(resolved.userDisk, overwrite = false)
         }
         resolved
+    }
+
+    private fun readAssetText(path: String): String? {
+        return runCatching {
+            context.assets.open(path).bufferedReader().use { it.readText() }
+        }.getOrNull()
     }
 
     private fun assetExists(path: String): Boolean {

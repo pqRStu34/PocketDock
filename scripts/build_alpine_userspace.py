@@ -284,11 +284,20 @@ def build_initramfs(rootfs: Path, dest: Path) -> tuple[str, int]:
                 mod, reqs = line.split(":", 1)
                 deps[mod.strip()] = [r.strip() for r in reqs.split() if r.strip()]
 
-    wanted = [
-        k
-        for k in sorted(deps.keys())
-        if any(Path(k).name.startswith(pfx) for pfx in ("virtio_blk.", "virtio_pci.", "virtio_net.", "ext4."))
-    ]
+    # Load crypto softdeps (crc32c) before ext4; request_module() cannot run inside minimal initramfs.
+    wanted_prefixes = (
+        "crc32c_generic.",
+        "libcrc32c.",
+        "virtio_blk.",
+        "virtio_pci.",
+        "virtio_net.",
+        "ext4.",
+    )
+    wanted: list[str] = []
+    for pfx in wanted_prefixes:
+        for k in sorted(deps.keys()):
+            if Path(k).name.startswith(pfx):
+                wanted.append(k)
     closure: list[str] = []
     seen: set[str] = set()
 
@@ -335,13 +344,19 @@ def build_initramfs(rootfs: Path, dest: Path) -> tuple[str, int]:
     add_file("lib/ld-musl-aarch64.so.1", musl_path.read_bytes(), 0o100755)
 
     insmod_lines: list[str] = []
+    loaded_names: set[str] = set()
     for rel_mod in closure:
         mod_file = mod_dir / rel_mod
         if not mod_file.exists():
             continue
         ko_name, ko_bytes = read_module_raw(mod_file)
         add_file(f"modules/{ko_name}", ko_bytes, 0o100644)
-        insmod_lines.append(f"insmod /modules/{ko_name} 2>/dev/null || true")
+        loaded_names.add(ko_name)
+        insmod_lines.append(
+            f"insmod /modules/{ko_name} || echo '[pocketdock-initramfs] WARN: insmod {ko_name} failed'"
+        )
+    if "crc32c_generic.ko" not in loaded_names:
+        raise RuntimeError("crc32c_generic.ko missing from linux-virt modules (required for ext4 root mount)")
 
     init_script = (
         "#!/bin/sh\n"

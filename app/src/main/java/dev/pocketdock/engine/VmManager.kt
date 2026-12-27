@@ -312,15 +312,17 @@ class VmManager(
     }
 
     private fun appendSerial(line: String) {
+        val safeLine = line.replace(TOKEN_REDACT_RE, "pocketdock_token=***")
         synchronized(serialRing) {
             if (serialRing.size >= MAX_SERIAL_LINES) serialRing.removeFirst()
-            serialRing.addLast(line)
+            serialRing.addLast(safeLine)
             _serialLogs.value = serialRing.toList()
         }
     }
 
     companion object {
         private const val MAX_SERIAL_LINES = 400
+        private val TOKEN_REDACT_RE = Regex("pocketdock_token=[^\\s\"']+")
         const val MAX_RESTART_ATTEMPTS = 5
 
         fun backoffDelaySeconds(attempt: Int): Int = when {
