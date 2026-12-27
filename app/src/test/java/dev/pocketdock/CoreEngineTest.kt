@@ -132,6 +132,7 @@ class CoreEngineTest {
         assertTrue(joined.contains("hostfwd=tcp:127.0.0.1:7080-:7080"))
         assertFalse(joined.contains("hostfwd=tcp:0.0.0.0:7080"))
         assertTrue(joined.contains("pocketdock_token=tok-abc"))
+        assertTrue(joined.contains("virtio-net-pci,netdev=net0,romfile="))
         assertEquals(2, VmManager.backoffDelaySeconds(1))
         assertEquals(5, VmManager.backoffDelaySeconds(2))
         assertEquals(15, VmManager.backoffDelaySeconds(3))

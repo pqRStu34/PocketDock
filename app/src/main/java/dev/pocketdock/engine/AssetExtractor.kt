@@ -50,10 +50,14 @@ class AssetExtractor(private val context: Context) {
         )
     }
 
-    fun hasBundledAssets(): Boolean {
-        val entries = runCatching { context.assets.list("vm")?.toSet() ?: emptySet() }.getOrDefault(emptySet())
-        val hasBase = entries.contains("base.qcow2") || entries.contains("base.qcow2.gz")
-        return entries.contains("vmlinuz") && entries.contains("initramfs") && hasBase
+    fun hasBundledAssets(): Boolean = hasBundledAssets(context)
+
+    companion object {
+        fun hasBundledAssets(context: Context): Boolean {
+            val entries = runCatching { context.assets.list("vm")?.toSet() ?: emptySet() }.getOrDefault(emptySet())
+            val hasBase = entries.contains("base.qcow2") || entries.contains("base.qcow2.gz")
+            return entries.contains("vmlinuz") && entries.contains("initramfs") && hasBase
+        }
     }
 
     suspend fun ensureExtracted(onProgress: (String) -> Unit = {}): VmPaths = withContext(Dispatchers.IO) {

@@ -267,6 +267,7 @@ class RuntimeManager(private val context: Context) {
 
     fun statusReport(paths: VmPaths): String {
         val versions = loadVersions()
+        val hasBundled = AssetExtractor.hasBundledAssets(context)
         val qemuSrc = when {
             paths.qemuBinary.startsWith(runtimeDir) -> "runtime (updatable)"
             paths.qemuInstalled -> "APK bundled"
@@ -274,7 +275,8 @@ class RuntimeManager(private val context: Context) {
         }
         val imgSrc = when {
             paths.baseImage.startsWith(vmRuntimeDir) || paths.kernel.startsWith(vmRuntimeDir) -> "runtime (updatable)"
-            paths.imageInstalled -> "APK/filesDir ready"
+            paths.imageInstalled -> "extracted / ready"
+            hasBundled -> "APK bundled (extracts on start)"
             else -> "MISSING"
         }
         return buildString {
@@ -284,9 +286,9 @@ class RuntimeManager(private val context: Context) {
             appendLine("  QEMU       $qemuSrc")
             appendLine("  EXEC_OK    ${paths.qemuInstalled}")
             appendLine("  VM_IMAGE   $imgSrc")
-            appendLine("  KERNEL     ${if (paths.kernel.exists()) "OK (${paths.kernel.length() / 1024} KB)" else "MISSING"}")
-            appendLine("  INITRAMFS  ${if (paths.initramfs.exists()) "OK (${paths.initramfs.length() / 1024} KB)" else "MISSING"}")
-            appendLine("  BASE_IMG   ${if (paths.baseImage.exists()) "OK (${paths.baseImage.length() / (1024 * 1024)} MB)" else "MISSING"}")
+            appendLine("  KERNEL     ${if (paths.kernel.exists()) "OK (${paths.kernel.length() / 1024} KB)" else if (hasBundled) "bundled" else "MISSING"}")
+            appendLine("  INITRAMFS  ${if (paths.initramfs.exists()) "OK (${paths.initramfs.length() / 1024} KB)" else if (hasBundled) "bundled" else "MISSING"}")
+            appendLine("  BASE_IMG   ${if (paths.baseImage.exists()) "OK (${paths.baseImage.length() / (1024 * 1024)} MB)" else if (hasBundled) "bundled" else "MISSING"}")
             appendLine("  USER_DISK  ${if (paths.userDisk.exists()) "OK (${paths.userDisk.length() / (1024 * 1024)} MB)" else "pending"}")
             if (versions.qemuSource.isNotBlank()) appendLine("  QEMU_URL   ${versions.qemuSource}")
             if (versions.imageSource.isNotBlank()) appendLine("  IMAGE_URL  ${versions.imageSource}")

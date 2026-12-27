@@ -69,7 +69,8 @@ class LocalTerminalSession(
                     }
                 }
             }
-            if (!paths.qemuInstalled || !paths.imageInstalled) {
+            val hasImage = paths.imageInstalled || AssetExtractor.hasBundledAssets(context)
+            if (!paths.qemuInstalled || !hasImage) {
                 onOutput(runtimeManager.statusReport(paths) + "\n\n")
             }
             onOutput("@@PROMPT:HOST:~\n")

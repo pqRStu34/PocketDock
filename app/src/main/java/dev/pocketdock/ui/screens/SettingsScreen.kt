@@ -38,7 +38,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -315,10 +317,28 @@ fun SettingsScreen(
     }
 
     if (showSerialLogs) {
+        val clipboard = LocalClipboardManager.current
         AlertDialog(
             onDismissRequest = { showSerialLogs = false },
             shape = SharpCardShape,
-            title = { Text("QEMU Serial Logs", style = MaterialTheme.typography.titleMedium) },
+            title = {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("QEMU Serial Logs", style = MaterialTheme.typography.titleMedium)
+                    TextButton(
+                        enabled = serialLogs.isNotEmpty(),
+                        onClick = {
+                            clipboard.setText(AnnotatedString(serialLogs.joinToString("\n")))
+                            onShowMessage("Copied ${serialLogs.size} log lines")
+                        },
+                        shape = SharpBadgeShape,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                    ) { Text("Copy All", style = MaterialTheme.typography.bodySmall) }
+                }
+            },
             text = {
                 Box(
                     modifier = Modifier

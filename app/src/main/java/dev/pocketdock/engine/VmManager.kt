@@ -165,7 +165,8 @@ class VmManager(
             _state.update { it.copy(phase = VmPhase.STARTING, message = "Launching QEMU (${config.vcpus} vCPU, ${config.ramMb} MB RAM)...") }
             val token = secretStore.getOrCreateAgentToken()
             val cmd = buildQemuCommand(extracted, config, token)
-            appendSerial("[pocketdock] exec: ${cmd.joinToString(" ")}")
+            val loggedCmd = cmd.joinToString(" ").replace(Regex("pocketdock_token=[^\\s]+"), "pocketdock_token=***")
+            appendSerial("[pocketdock] exec: $loggedCmd")
 
             val pb = ProcessBuilder(cmd)
                 .directory(extracted.vmDir)
@@ -339,10 +340,10 @@ class VmManager(
                 "-accel", "tcg,thread=multi",
                 "-kernel", paths.kernel.absolutePath,
                 "-initrd", paths.initramfs.absolutePath,
-                "-append", "console=ttyAMA0 root=/dev/vda rw pocketdock_token=$token quiet",
+                "-append", "console=ttyAMA0 root=/dev/vda rw pocketdock_token=$token",
                 "-drive", "file=${paths.userDisk.absolutePath},format=qcow2,if=virtio,cache=writeback,discard=unmap",
                 "-netdev", "user,id=net0,hostfwd=tcp:127.0.0.1:${QmpClient.CONTROL_PORT}-:${QmpClient.CONTROL_PORT}",
-                "-device", "virtio-net-pci,netdev=net0",
+                "-device", "virtio-net-pci,netdev=net0,romfile=",
                 "-qmp", "unix:${paths.qmpSocket.absolutePath},server,nowait",
                 "-display", "none",
                 "-serial", "stdio"

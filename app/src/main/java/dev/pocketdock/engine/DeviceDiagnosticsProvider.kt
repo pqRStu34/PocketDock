@@ -47,7 +47,7 @@ object DeviceDiagnosticsProvider {
             batteryOptimizationIgnored = batteryIgnored,
             notificationsGranted = notifGranted,
             qemuBinaryReady = paths.qemuInstalled,
-            guestImageReady = paths.imageInstalled
+            guestImageReady = paths.imageInstalled || AssetExtractor.hasBundledAssets(context)
         )
     }
 }
