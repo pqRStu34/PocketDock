@@ -27,11 +27,24 @@ if [ ! -f /etc/docker/daemon.json ]; then
 EOF
 fi
 
+# Ensure docker group exists for OpenRC /etc/init.d/docker checkpath.
+if ! grep -q '^docker:' /etc/group 2>/dev/null; then
+    addgroup -S docker 2>/dev/null || echo 'docker:x:101:root' >> /etc/group
+fi
+
+# Load overlay filesystem module if available so dockerd picks overlay2.
+modprobe overlay 2>/dev/null || true
+
 # Enable persistent dockerd + pocketdock-agent services via OpenRC.
 if command -v rc-update >/dev/null 2>&1; then
     rc-update add cgroups sysinit 2>/dev/null || true
     rc-update add docker default 2>/dev/null || true
     rc-update add pocketdock-agent default 2>/dev/null || true
+fi
+
+if command -v rc-service >/dev/null 2>&1; then
+    rc-service docker status >/dev/null 2>&1 || rc-service docker start || true
+    rc-service pocketdock-agent status >/dev/null 2>&1 || rc-service pocketdock-agent start || true
 fi
 
 # Ensure a shared bridge network exists for Caddy / Supabase Lite / app templates.

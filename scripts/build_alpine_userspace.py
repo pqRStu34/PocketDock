@@ -479,6 +479,41 @@ def main() -> None:
         (rootfs / "var/lib/pocketdock/stacks").mkdir(parents=True, exist_ok=True)
         (rootfs / "var/lib/docker").mkdir(parents=True, exist_ok=True)
         (rootfs / "etc/docker").mkdir(parents=True, exist_ok=True)
+        (rootfs / "var/log").mkdir(parents=True, exist_ok=True)
+
+        # Alpine's docker-engine .pre-install creates the docker group; add it here since we extract rootless.
+        group_file = rootfs / "etc/group"
+        group_text = group_file.read_text("utf-8") if group_file.exists() else ""
+        if not any(line.startswith("docker:") for line in group_text.splitlines()):
+            used_gids = set()
+            for line in group_text.splitlines():
+                parts = line.split(":")
+                if len(parts) >= 3 and parts[2].isdigit():
+                    used_gids.add(int(parts[2]))
+            docker_gid = next(g for g in range(101, 900) if g not in used_gids)
+            if group_text and not group_text.endswith("\n"):
+                group_text += "\n"
+            group_text += f"docker:x:{docker_gid}:root\n"
+            group_file.write_text(group_text, "utf-8")
+
+        # Pre-seed safe Docker daemon defaults (let dockerd auto-select overlay2/vfs on boot).
+        daemon_json = rootfs / "etc/docker/daemon.json"
+        if not daemon_json.exists():
+            daemon_json.write_text(
+                json.dumps(
+                    {
+                        "log-driver": "json-file",
+                        "log-opts": {"max-size": "10m", "max-file": "3"},
+                        "dns": ["8.8.8.8", "1.1.1.1"],
+                    },
+                    indent=2,
+                )
+                + "\n",
+                "utf-8",
+            )
+
+        # Pre-create docker.log so OpenRC start_pre checkpath succeeds cleanly.
+        (rootfs / "var/log/docker.log").touch(exist_ok=True)
 
         # Configure DHCP on eth0 for QEMU SLIRP networking
         net_if = rootfs / "etc/network/interfaces"
@@ -527,10 +562,14 @@ def main() -> None:
             "usr/local/bin/pocketdock-agent",
             "etc/runlevels/default/docker",
             "etc/runlevels/default/pocketdock-agent",
+            "etc/docker/daemon.json",
+            "etc/ssl/certs/ca-certificates.crt",
         ]
         missing_req = [r for r in required if not ((rootfs / r).exists() or (rootfs / r).is_symlink())]
         if missing_req:
             raise RuntimeError(f"Rootfs missing required files: {missing_req}")
+        if not any(line.startswith("docker:") for line in (rootfs / "etc/group").read_text("utf-8").splitlines()):
+            raise RuntimeError("Rootfs /etc/group missing docker group (required by /etc/init.d/docker)")
 
         # 5. Build ext4 raw image -> compressed qcow2 -> gzip
         raw_img = tmp / "base.ext4"
