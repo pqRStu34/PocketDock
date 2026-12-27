@@ -477,6 +477,7 @@ def main() -> None:
         shutil.copy2(resolv_tpl, rootfs / "etc/resolv.conf")
 
         (rootfs / "var/lib/pocketdock/stacks").mkdir(parents=True, exist_ok=True)
+        (rootfs / "var/lib/pocketdock/workspace").mkdir(parents=True, exist_ok=True)
         (rootfs / "var/lib/docker").mkdir(parents=True, exist_ok=True)
         (rootfs / "etc/docker").mkdir(parents=True, exist_ok=True)
         (rootfs / "var/log").mkdir(parents=True, exist_ok=True)

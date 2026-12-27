@@ -189,3 +189,37 @@ data class LogEntry(
     val stream: String,
     val line: String
 )
+
+@Serializable
+data class WorkspaceEntry(
+    val name: String,
+    val path: String,
+    val isDir: Boolean = false,
+    val size: Long = 0,
+    val updatedAt: Long = 0,
+    val ext: String = ""
+) {
+    val isRunnable: Boolean
+        get() = !isDir && (ext in setOf("py", "js", "mjs", "go", "sh") || name.lowercase() in setOf("requirements.txt", "package.json"))
+
+    val supportsBackground: Boolean
+        get() = !isDir && ext in setOf("py", "js", "mjs", "go", "sh")
+}
+
+@Serializable
+data class WorkspaceListResponse(
+    val baseDir: String = "/var/lib/pocketdock/workspace",
+    val path: String = "",
+    val entries: List<WorkspaceEntry> = emptyList()
+)
+
+@Serializable
+data class WorkspaceJob(
+    val id: String,
+    val path: String,
+    val command: String = "",
+    val pid: Int = 0,
+    val running: Boolean = false,
+    val startedAt: Long = 0,
+    val exitCode: Int = 0
+)

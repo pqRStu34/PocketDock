@@ -15,6 +15,8 @@ import dev.pocketdock.data.model.VmConfig
 import dev.pocketdock.data.model.VmPhase
 import dev.pocketdock.data.model.VmRuntimeState
 import dev.pocketdock.data.model.VolumeSummary
+import dev.pocketdock.data.model.WorkspaceEntry
+import dev.pocketdock.data.model.WorkspaceJob
 import dev.pocketdock.data.remote.RunContainerPayload
 import dev.pocketdock.engine.DeviceDiagnosticsProvider
 import dev.pocketdock.engine.LocalTerminalSession
@@ -82,11 +84,21 @@ class PocketDockViewModel(application: Application) : AndroidViewModel(applicati
     private val _toastMessage = MutableStateFlow<String?>(null)
     val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
 
+    private val _workspacePath = MutableStateFlow("")
+    val workspacePath: StateFlow<String> = _workspacePath.asStateFlow()
+
+    private val _workspaceEntries = MutableStateFlow<List<WorkspaceEntry>>(emptyList())
+    val workspaceEntries: StateFlow<List<WorkspaceEntry>> = _workspaceEntries.asStateFlow()
+
+    private val _workspaceJobs = MutableStateFlow<List<WorkspaceJob>>(emptyList())
+    val workspaceJobs: StateFlow<List<WorkspaceJob>> = _workspaceJobs.asStateFlow()
+
     init {
         viewModelScope.launch {
             vmState.collect { st ->
                 if (st.phase == VmPhase.RUNNING) {
                     refreshDockerData()
+                    refreshWorkspace()
                 }
             }
         }
@@ -303,6 +315,117 @@ class PocketDockViewModel(application: Application) : AndroidViewModel(applicati
             app.preferencesStore.saveVmConfig(config)
             _toastMessage.value = "Settings saved (CPU/RAM apply on next VM restart)"
         }
+    }
+
+    fun refreshWorkspace(path: String = _workspacePath.value) {
+        viewModelScope.launch {
+            app.apiClient.listWorkspace(path)
+                .onSuccess { resp ->
+                    _workspacePath.value = resp.path
+                    _workspaceEntries.value = resp.entries
+                }
+            app.apiClient.listWorkspaceJobs()
+                .onSuccess { _workspaceJobs.value = it }
+        }
+    }
+
+    fun navigateWorkspace(path: String) {
+        refreshWorkspace(path.trim('/'))
+    }
+
+    fun createWorkspaceFolder(name: String) {
+        val clean = name.trim().trim('/')
+        if (clean.isBlank()) {
+            _toastMessage.value = "Folder name is required"
+            return
+        }
+        val target = joinWorkspacePath(_workspacePath.value, clean)
+        viewModelScope.launch {
+            app.apiClient.mkdirWorkspace(target)
+                .onSuccess {
+                    _toastMessage.value = "Created folder $clean"
+                    refreshWorkspace()
+                }
+                .onFailure { _toastMessage.value = "Create folder failed: ${it.message}" }
+        }
+    }
+
+    suspend fun readWorkspaceFile(path: String): Result<String> =
+        app.apiClient.readWorkspaceFile(path)
+
+    fun saveWorkspaceFile(path: String, content: String, runAfter: Boolean = false) {
+        val clean = path.trim().trim('/')
+        if (clean.isBlank()) {
+            _toastMessage.value = "File path is required"
+            return
+        }
+        viewModelScope.launch {
+            app.apiClient.saveWorkspaceFile(clean, content)
+                .onSuccess {
+                    _toastMessage.value = "Saved $clean"
+                    refreshWorkspace()
+                    if (runAfter) {
+                        runWorkspaceFile(clean)
+                    }
+                }
+                .onFailure { _toastMessage.value = "Save failed: ${it.message}" }
+        }
+    }
+
+    fun deleteWorkspaceEntry(path: String) {
+        viewModelScope.launch {
+            app.apiClient.deleteWorkspaceEntry(path)
+                .onSuccess {
+                    _toastMessage.value = "Deleted ${path.substringAfterLast('/')}"
+                    refreshWorkspace()
+                }
+                .onFailure { _toastMessage.value = "Delete failed: ${it.message}" }
+        }
+    }
+
+    fun runWorkspaceFile(path: String) {
+        startOperation("Run · ${path.substringAfterLast('/')}") { append ->
+            app.apiClient.streamRunWorkspaceFile(path).collect { line -> append(line) }
+            refreshWorkspace()
+        }
+    }
+
+    fun installRuntime(runtime: String) {
+        startOperation("Install $runtime") { append ->
+            append("Installing $runtime runtime via apk...")
+            app.apiClient.streamInstallRuntime(runtime).collect { line -> append(line) }
+        }
+    }
+
+    fun startWorkspaceJob(path: String) {
+        viewModelScope.launch {
+            app.apiClient.startWorkspaceJob(path)
+                .onSuccess { job ->
+                    _toastMessage.value = "Started background job ${job.id.take(8)}"
+                    refreshWorkspace()
+                }
+                .onFailure { _toastMessage.value = "Start job failed: ${it.message}" }
+        }
+    }
+
+    fun stopWorkspaceJob(id: String) {
+        viewModelScope.launch {
+            app.apiClient.stopWorkspaceJob(id)
+                .onSuccess {
+                    _toastMessage.value = "Stopped job ${id.take(8)}"
+                    refreshWorkspace()
+                }
+                .onFailure { _toastMessage.value = "Stop failed: ${it.message}" }
+        }
+    }
+
+    suspend fun getWorkspaceJobLogs(id: String, tail: Int = 200): Result<Pair<String, Boolean>> =
+        app.apiClient.getWorkspaceJobLogs(id, tail)
+
+    private fun joinWorkspacePath(base: String, child: String): String {
+        val b = base.trim('/')
+        val c = child.trim('/')
+        return if (b.isBlank()) c else "$b/$c"
     }
 
     fun clearSerialLogs() = app.vmManager.clearSerialLogs()

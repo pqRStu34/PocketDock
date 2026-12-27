@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Settings
@@ -60,6 +61,7 @@ import dev.pocketdock.ui.screens.DashboardScreen
 import dev.pocketdock.ui.screens.SettingsScreen
 import dev.pocketdock.ui.screens.StacksScreen
 import dev.pocketdock.ui.screens.TerminalScreen
+import dev.pocketdock.ui.screens.WorkspaceScreen
 import dev.pocketdock.ui.theme.PocketDockTheme
 import kotlinx.coroutines.launch
 
@@ -67,6 +69,7 @@ private enum class Dest(val label: String, val icon: ImageVector) {
     HOME("Home", Icons.Default.Home),
     CONTAINERS("Containers", Icons.Default.ViewInAr),
     STACKS("Stacks", Icons.Default.Layers),
+    FILES("Files", Icons.Default.Folder),
     TERMINAL("Terminal", Icons.Default.Terminal)
 }
 
@@ -103,6 +106,9 @@ private fun PocketDockRoot(vm: PocketDockViewModel) {
     val serialLogs by vm.serialLogs.collectAsStateWithLifecycle()
     val operation by vm.operation.collectAsStateWithLifecycle()
     val terminalTarget by vm.terminalTarget.collectAsStateWithLifecycle()
+    val workspacePath by vm.workspacePath.collectAsStateWithLifecycle()
+    val workspaceEntries by vm.workspaceEntries.collectAsStateWithLifecycle()
+    val workspaceJobs by vm.workspaceJobs.collectAsStateWithLifecycle()
     val toast by vm.toastMessage.collectAsStateWithLifecycle()
 
     var currentDest by remember { mutableStateOf(Dest.HOME) }
@@ -196,7 +202,7 @@ private fun PocketDockRoot(vm: PocketDockViewModel) {
                                     Text(
                                         text = dest.label,
                                         color = tint,
-                                        fontSize = 11.sp,
+                                        fontSize = 10.sp,
                                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                                         maxLines = 1,
                                         softWrap = false,
@@ -265,6 +271,24 @@ private fun PocketDockRoot(vm: PocketDockViewModel) {
                             onSaveAndDeploy = vm::saveAndDeployStack,
                             onAction = vm::stackAction,
                             onDelete = vm::deleteStack
+                        )
+                        Dest.FILES -> WorkspaceScreen(
+                            vmRunning = vmRunning,
+                            currentPath = workspacePath,
+                            entries = workspaceEntries,
+                            jobs = workspaceJobs,
+                            onRefresh = { vm.refreshWorkspace() },
+                            onNavigate = vm::navigateWorkspace,
+                            onCreateFolder = vm::createWorkspaceFolder,
+                            onReadFile = vm::readWorkspaceFile,
+                            onSaveFile = vm::saveWorkspaceFile,
+                            onDeleteEntry = vm::deleteWorkspaceEntry,
+                            onRunFile = vm::runWorkspaceFile,
+                            onInstallRuntime = vm::installRuntime,
+                            onStartJob = vm::startWorkspaceJob,
+                            onStopJob = vm::stopWorkspaceJob,
+                            onLoadJobLogs = vm::getWorkspaceJobLogs,
+                            onShowMessage = { msg -> uiScope.launch { snackbarHostState.showSnackbar(msg) } }
                         )
                         Dest.TERMINAL -> TerminalScreen(
                             vmRunning = vmRunning,

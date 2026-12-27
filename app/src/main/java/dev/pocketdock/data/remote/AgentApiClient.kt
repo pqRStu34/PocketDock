@@ -7,6 +7,8 @@ import dev.pocketdock.data.model.LogEntry
 import dev.pocketdock.data.model.StackSummary
 import dev.pocketdock.data.model.StatsResponse
 import dev.pocketdock.data.model.VolumeSummary
+import dev.pocketdock.data.model.WorkspaceJob
+import dev.pocketdock.data.model.WorkspaceListResponse
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
@@ -16,6 +18,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.Call
 import okhttp3.Callback
@@ -48,6 +51,18 @@ private data class SaveStackPayload(val composeYaml: String, val envContent: Str
 
 @Serializable
 private data class TerminalExecPayload(val container: String = "", val command: String, val cwd: String = "")
+
+@Serializable
+private data class MkdirPayload(val path: String)
+
+@Serializable
+private data class SaveFilePayload(val path: String, val content: String)
+
+@Serializable
+private data class RunFilePayload(val path: String, val args: List<String> = emptyList())
+
+@Serializable
+private data class InstallRuntimePayload(val runtime: String)
 
 class AgentApiClient(
     private val baseUrl: String = "http://127.0.0.1:7080",
@@ -238,6 +253,128 @@ class AgentApiClient(
                     }
             }
         }
+
+    suspend fun listWorkspace(path: String): Result<WorkspaceListResponse> =
+        getJson("/v1/workspace/list?path=${encodeQuery(path)}")
+
+    suspend fun mkdirWorkspace(path: String): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = json.encodeToString(MkdirPayload(path)).toRequestBody(jsonMedia)
+            val req = Request.Builder().url("$baseUrl/v1/workspace/mkdir").withAuth().post(body).build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) error("HTTP ${resp.code}: ${resp.body?.string()}")
+            }
+        }
+    }
+
+    suspend fun readWorkspaceFile(path: String): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder()
+                .url("$baseUrl/v1/workspace/file?path=${encodeQuery(path)}")
+                .withAuth()
+                .get()
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val text = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) error("HTTP ${resp.code}: $text")
+                json.decodeFromString<JsonObject>(text)["content"]?.jsonPrimitive?.content.orEmpty()
+            }
+        }
+    }
+
+    suspend fun saveWorkspaceFile(path: String, content: String): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = json.encodeToString(SaveFilePayload(path, content)).toRequestBody(jsonMedia)
+            val req = Request.Builder().url("$baseUrl/v1/workspace/file").withAuth().put(body).build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) error("HTTP ${resp.code}: ${resp.body?.string()}")
+            }
+        }
+    }
+
+    suspend fun deleteWorkspaceEntry(path: String): Result<Unit> =
+        delete("/v1/workspace/entry?path=${encodeQuery(path)}")
+
+    fun streamRunWorkspaceFile(path: String, args: List<String> = emptyList()): Flow<String> =
+        streamSse(
+            Request.Builder()
+                .url("$baseUrl/v1/workspace/run")
+                .withAuth()
+                .post(json.encodeToString(RunFilePayload(path, args)).toRequestBody(jsonMedia))
+                .build()
+        ) { event, data ->
+            when (event) {
+                "output" -> runCatching {
+                    json.decodeFromString<JsonObject>(data)["line"]?.jsonPrimitive?.content.orEmpty()
+                }.getOrElse { data }
+                "error" -> runCatching {
+                    val err = json.decodeFromString<JsonObject>(data)["error"]?.jsonPrimitive?.content
+                    "ERROR: ${err ?: data}"
+                }.getOrElse { "ERROR: $data" }
+                "done" -> "Run completed."
+                else -> null
+            }
+        }
+
+    fun streamInstallRuntime(runtime: String): Flow<String> =
+        streamSse(
+            Request.Builder()
+                .url("$baseUrl/v1/workspace/install-runtime")
+                .withAuth()
+                .post(json.encodeToString(InstallRuntimePayload(runtime)).toRequestBody(jsonMedia))
+                .build()
+        ) { event, data ->
+            when (event) {
+                "output" -> runCatching {
+                    json.decodeFromString<JsonObject>(data)["line"]?.jsonPrimitive?.content.orEmpty()
+                }.getOrElse { data }
+                "error" -> runCatching {
+                    val err = json.decodeFromString<JsonObject>(data)["error"]?.jsonPrimitive?.content
+                    "ERROR: ${err ?: data}"
+                }.getOrElse { "ERROR: $data" }
+                "done" -> "Install completed."
+                else -> null
+            }
+        }
+
+    suspend fun listWorkspaceJobs(): Result<List<WorkspaceJob>> = getJson("/v1/workspace/jobs")
+
+    suspend fun startWorkspaceJob(path: String, args: List<String> = emptyList()): Result<WorkspaceJob> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val body = json.encodeToString(RunFilePayload(path, args)).toRequestBody(jsonMedia)
+                val req = Request.Builder().url("$baseUrl/v1/workspace/jobs").withAuth().post(body).build()
+                client.newCall(req).execute().use { resp ->
+                    val text = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) error("HTTP ${resp.code}: $text")
+                    json.decodeFromString<WorkspaceJob>(text)
+                }
+            }
+        }
+
+    suspend fun stopWorkspaceJob(id: String): Result<Unit> =
+        postEmpty("/v1/workspace/jobs/${encodeQuery(id)}/stop")
+
+    suspend fun getWorkspaceJobLogs(id: String, tail: Int = 200): Result<Pair<String, Boolean>> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val req = Request.Builder()
+                    .url("$baseUrl/v1/workspace/jobs/${encodeQuery(id)}/logs?tail=$tail")
+                    .withAuth()
+                    .get()
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    val text = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) error("HTTP ${resp.code}: $text")
+                    val obj = json.decodeFromString<JsonObject>(text)
+                    val logs = obj["logs"]?.jsonPrimitive?.content.orEmpty()
+                    val running = obj["running"]?.jsonPrimitive?.booleanOrNull ?: false
+                    logs to running
+                }
+            }
+        }
+
+    private fun encodeQuery(value: String): String = java.net.URLEncoder.encode(value, "UTF-8")
 
     private fun <T> streamSse(
         request: Request,

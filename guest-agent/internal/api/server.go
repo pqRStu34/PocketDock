@@ -12,22 +12,31 @@ import (
 	"pocketdock-agent/internal/auth"
 	"pocketdock-agent/internal/docker"
 	"pocketdock-agent/internal/system"
+	"pocketdock-agent/internal/workspace"
 )
 
-const AgentVersion = "1.0.0"
+const AgentVersion = "1.1.0"
 
 type Server struct {
 	docker    *docker.Client
 	stacks    *docker.StackManager
+	workspace *workspace.Manager
 	token     string
 	diskPath  string
 	startedAt time.Time
 }
 
-func NewServer(dockerClient *docker.Client, stacks *docker.StackManager, token, diskPath string) *Server {
+func NewServer(dockerClient *docker.Client, stacks *docker.StackManager, token, diskPath string, ws ...*workspace.Manager) *Server {
+	var wsMgr *workspace.Manager
+	if len(ws) > 0 && ws[0] != nil {
+		wsMgr = ws[0]
+	} else {
+		wsMgr = workspace.NewManager("/var/lib/pocketdock/workspace")
+	}
 	return &Server{
 		docker:    dockerClient,
 		stacks:    stacks,
+		workspace: wsMgr,
 		token:     token,
 		diskPath:  diskPath,
 		startedAt: time.Now(),
@@ -60,6 +69,18 @@ func (s *Server) Handler() http.Handler {
 	authed.HandleFunc("PUT /v1/stacks/{name}", s.handleSaveStack)
 	authed.HandleFunc("DELETE /v1/stacks/{name}", s.handleDeleteStack)
 	authed.HandleFunc("POST /v1/stacks/{name}/{action}", s.handleStackAction)
+
+	authed.HandleFunc("GET /v1/workspace/list", s.handleWorkspaceList)
+	authed.HandleFunc("POST /v1/workspace/mkdir", s.handleWorkspaceMkdir)
+	authed.HandleFunc("GET /v1/workspace/file", s.handleWorkspaceGetFile)
+	authed.HandleFunc("PUT /v1/workspace/file", s.handleWorkspaceSaveFile)
+	authed.HandleFunc("DELETE /v1/workspace/entry", s.handleWorkspaceDelete)
+	authed.HandleFunc("POST /v1/workspace/run", s.handleWorkspaceRun)
+	authed.HandleFunc("POST /v1/workspace/install-runtime", s.handleWorkspaceInstallRuntime)
+	authed.HandleFunc("GET /v1/workspace/jobs", s.handleWorkspaceListJobs)
+	authed.HandleFunc("POST /v1/workspace/jobs", s.handleWorkspaceStartJob)
+	authed.HandleFunc("GET /v1/workspace/jobs/{id}/logs", s.handleWorkspaceJobLogs)
+	authed.HandleFunc("POST /v1/workspace/jobs/{id}/stop", s.handleWorkspaceStopJob)
 
 	authed.HandleFunc("GET /v1/terminal/ws", s.handleTerminalWS)
 	authed.HandleFunc("POST /v1/terminal/exec", s.handleTerminalExec)

@@ -13,12 +13,14 @@ import (
 	"pocketdock-agent/internal/api"
 	"pocketdock-agent/internal/auth"
 	"pocketdock-agent/internal/docker"
+	"pocketdock-agent/internal/workspace"
 )
 
 func main() {
 	listenAddr := flag.String("listen", "0.0.0.0:7080", "HTTP listen address (must be 0.0.0.0 inside QEMU SLIRP)")
 	dockerSock := flag.String("docker-sock", "/var/run/docker.sock", "Path to Docker daemon Unix socket")
 	stacksDir := flag.String("stacks-dir", "/var/lib/pocketdock/stacks", "Directory storing Docker Compose stacks")
+	workspaceDir := flag.String("workspace-dir", "/var/lib/pocketdock/workspace", "Directory storing user automation scripts/files")
 	diskPath := flag.String("disk-path", "/var/lib/docker", "Path checked for disk usage stats")
 	tokenFlag := flag.String("token", "", "Explicit bearer token (overrides token file and /proc/cmdline)")
 	tokenFile := flag.String("token-file", "", "Optional path to file containing bearer token")
@@ -35,7 +37,8 @@ func main() {
 
 	dockerClient := docker.NewClient(*dockerSock)
 	stackMgr := docker.NewStackManager(*stacksDir)
-	srv := api.NewServer(dockerClient, stackMgr, token, *diskPath)
+	wsMgr := workspace.NewManager(*workspaceDir)
+	srv := api.NewServer(dockerClient, stackMgr, token, *diskPath, wsMgr)
 
 	httpServer := &http.Server{
 		Addr:              *listenAddr,
