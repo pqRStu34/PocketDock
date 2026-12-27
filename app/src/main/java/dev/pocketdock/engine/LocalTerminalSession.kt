@@ -251,7 +251,7 @@ class LocalTerminalSession(
               pocketdock status                         Show installed runtime & paths
               pocketdock download qemu <url> [sha256]   Download & extract QEMU ARM64 bundle
               pocketdock download image <url> [sha256]  Download & extract Alpine VM bundle
-              pocketdock download file <url> <name>     Download any file into $HOME
+              pocketdock download file <url> <name>     Download any file into ${'$'}HOME
               pocketdock extract <archive> [dest]       Extract .tar.gz / .tgz / .tar / .gz
               pocketdock verify <file> <sha256>         Verify SHA-256 checksum
               pocketdock update-check <manifest-url>    Compare remote manifest vs local
@@ -259,7 +259,7 @@ class LocalTerminalSession(
               pocketdock start | stop | restart         Control the VM host engine
 
             Tip: All standard Android shell commands (ls, df -h, uname -a, chmod, etc.)
-            and binaries inside $PREFIX/bin also run directly here.
+            and binaries inside ${'$'}PREFIX/bin also run directly here.
         """.trimIndent()
 
         fun splitArgs(input: String): List<String> {
