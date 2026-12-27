@@ -1,0 +1,24 @@
+# Gradle & Android
+.gradle/
+build/
+app/build/
+local.properties
+*.iml
+.idea/
+*.keystore
+*.jks
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Go build outputs (rebuilt by CI / scripts)
+guest-agent/dist/
+
+# Large binary assets (populated by scripts/build_alpine_base.sh & fetch_qemu_android.sh)
+app/src/main/assets/vm/*.qcow2*
+app/src/main/assets/vm/vmlinuz
+app/src/main/assets/vm/initramfs
+app/src/main/jniLibs/arm64-v8a/*.so*
+
+# OS
+.DS_Store

@@ -1,0 +1,15 @@
+#!/sbin/openrc-run
+
+name="pocketdock-agent"
+description="PocketDock guest Docker control agent"
+command="/usr/local/bin/pocketdock-agent"
+command_args="--listen 0.0.0.0:7080 --docker-sock /var/run/docker.sock --stacks-dir /var/lib/pocketdock/stacks --disk-path /var/lib/docker"
+command_background="yes"
+pidfile="/run/${RC_SVCNAME}.pid"
+output_log="/var/log/pocketdock-agent.log"
+error_log="/var/log/pocketdock-agent.log"
+
+depend() {
+    need net
+    after docker
+}

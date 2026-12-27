@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">PocketDock</string>
+    <string name="notif_channel_host_name">Docker Host Engine</string>
+    <string name="notif_channel_host_desc">Keeps the embedded Linux VM and hosted Docker services active in the background.</string>
+    <string name="notif_channel_alerts_name">Host Alerts</string>
+    <string name="notif_channel_alerts_desc">Thermal warnings, crash recovery, and boot resume prompts.</string>
+</resources>

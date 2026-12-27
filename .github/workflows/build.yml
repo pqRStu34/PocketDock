@@ -1,0 +1,58 @@
+name: Build & Test PocketDock
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  guest-agent:
+    name: Go Guest Agent (Test & ARM64 Build)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+
+      - name: Run Go unit tests with race detector
+        working-directory: guest-agent
+        run: go test -v -race ./...
+
+      - name: Cross-compile static linux/arm64 binary
+        run: ./scripts/build_agent.sh
+
+      - name: Upload guest agent artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pocketdock-agent-binaries
+          path: guest-agent/dist/
+
+  android:
+    name: Android App (Unit Tests & Debug APK)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Setup Gradle 8.8
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.8'
+
+      - name: Run unit tests & assemble debug APK
+        run: gradle --no-daemon testDebugUnitTest assembleDebug
+
+      - name: Upload Debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: PocketDock-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk

@@ -1,0 +1,216 @@
+package dev.pocketdock.ui
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.ViewInAr
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.pocketdock.data.model.VmPhase
+import dev.pocketdock.ui.components.OperationLogDialog
+import dev.pocketdock.ui.screens.ContainersScreen
+import dev.pocketdock.ui.screens.DashboardScreen
+import dev.pocketdock.ui.screens.SettingsScreen
+import dev.pocketdock.ui.screens.StacksScreen
+import dev.pocketdock.ui.screens.TemplatesScreen
+import dev.pocketdock.ui.screens.TerminalScreen
+import dev.pocketdock.ui.theme.PocketDockTheme
+
+private enum class Dest(val label: String, val icon: ImageVector) {
+    HOME("Home", Icons.Default.Home),
+    CONTAINERS("Containers", Icons.Default.ViewInAr),
+    STACKS("Stacks", Icons.Default.Layers),
+    TEMPLATES("Templates", Icons.Default.Apps),
+    TERMINAL("Terminal", Icons.Default.Terminal)
+}
+
+class MainActivity : ComponentActivity() {
+    private val viewModel: PocketDockViewModel by viewModels()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        if (intent?.getBooleanExtra("auto_start", false) == true) {
+            viewModel.startHost()
+        }
+        setContent {
+            PocketDockRoot(viewModel)
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        viewModel.refreshDiagnostics()
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PocketDockRoot(vm: PocketDockViewModel) {
+    val vmState by vm.vmState.collectAsStateWithLifecycle()
+    val config by vm.vmConfig.collectAsStateWithLifecycle()
+    val diagnostics by vm.diagnostics.collectAsStateWithLifecycle()
+    val containers by vm.containers.collectAsStateWithLifecycle()
+    val stacks by vm.stacks.collectAsStateWithLifecycle()
+    val portRules by vm.portRules.collectAsStateWithLifecycle()
+    val activeLogs by vm.containerLogs.collectAsStateWithLifecycle()
+    val serialLogs by vm.serialLogs.collectAsStateWithLifecycle()
+    val operation by vm.operation.collectAsStateWithLifecycle()
+    val terminalTarget by vm.terminalTargetContainer.collectAsStateWithLifecycle()
+    val toast by vm.toastMessage.collectAsStateWithLifecycle()
+
+    var currentDest by remember { mutableStateOf(Dest.HOME) }
+    var showSettings by remember { mutableStateOf(false) }
+    val snackbarHostState = remember { SnackbarHostState() }
+    val uiScope = androidx.compose.runtime.rememberCoroutineScope()
+
+    LaunchedEffect(toast) {
+        if (!toast.isNullOrBlank()) {
+            snackbarHostState.showSnackbar(toast!!)
+            vm.clearToast()
+        }
+    }
+
+    PocketDockTheme(
+        darkTheme = true,
+        dynamicColor = config.dynamicColor,
+        amoledDark = config.amoledDark,
+        palette = config.palette
+    ) {
+        Scaffold(
+            topBar = {
+                TopAppBar(
+                    title = {
+                        Text(if (showSettings) "Settings" else "PocketDock · ${currentDest.label}")
+                    },
+                    actions = {
+                        IconButton(onClick = { showSettings = !showSettings }) {
+                            Icon(Icons.Default.Settings, contentDescription = "Settings")
+                        }
+                    }
+                )
+            },
+            bottomBar = {
+                if (!showSettings) {
+                    NavigationBar {
+                        Dest.entries.forEach { dest ->
+                            NavigationBarItem(
+                                selected = currentDest == dest,
+                                onClick = { currentDest = dest },
+                                icon = { Icon(dest.icon, contentDescription = dest.label) },
+                                label = { Text(dest.label) }
+                            )
+                        }
+                    }
+                }
+            },
+            snackbarHost = { SnackbarHost(snackbarHostState) }
+        ) { padding ->
+            Box(modifier = Modifier.padding(padding)) {
+                val vmRunning = vmState.phase == VmPhase.RUNNING
+                if (showSettings) {
+                    SettingsScreen(
+                        config = config,
+                        deviceRamMb = diagnostics.totalRamMb,
+                        serialLogs = serialLogs,
+                        onSaveConfig = vm::saveVmConfig,
+                        onClearSerialLogs = vm::clearSerialLogs
+                    )
+                } else {
+                    when (currentDest) {
+                        Dest.HOME -> DashboardScreen(
+                            vmState = vmState,
+                            diagnostics = diagnostics,
+                            portRules = portRules,
+                            onStartHost = vm::startHost,
+                            onStopHost = vm::stopHost,
+                            onRestartHost = vm::restartHost,
+                            onRefreshDiagnostics = vm::refreshDiagnostics,
+                            onOpenContainers = { currentDest = Dest.CONTAINERS },
+                            onOpenTemplates = { currentDest = Dest.TEMPLATES },
+                            onCopyUrl = { msg ->
+                                uiScope.launch { snackbarHostState.showSnackbar(msg) }
+                            }
+                        )
+                        Dest.CONTAINERS -> ContainersScreen(
+                            vmRunning = vmRunning,
+                            containers = containers,
+                            portRules = portRules,
+                            lanIp = vmState.wifiIp,
+                            activeLogs = activeLogs,
+                            onRefresh = vm::refreshDockerData,
+                            onAction = vm::containerAction,
+                            onDelete = vm::deleteContainer,
+                            onPullAndRun = vm::pullAndRunContainer,
+                            onOpenLogs = vm::startContainerLogs,
+                            onCloseLogs = vm::stopContainerLogs,
+                            onOpenTerminal = { id ->
+                                vm.setTerminalTarget(id)
+                                currentDest = Dest.TERMINAL
+                            },
+                            onTogglePortScope = vm::togglePortScope
+                        )
+                        Dest.STACKS -> StacksScreen(
+                            vmRunning = vmRunning,
+                            stacks = stacks,
+                            onLoadDetail = vm::loadStackDetail,
+                            onSaveAndDeploy = vm::saveAndDeployStack,
+                            onAction = vm::stackAction,
+                            onDelete = vm::deleteStack
+                        )
+                        Dest.TEMPLATES -> TemplatesScreen(
+                            vmRunning = vmRunning,
+                            deviceRamMb = diagnostics.totalRamMb,
+                            getSavedSecret = vm::getSavedTemplateSecret,
+                            onDeployTemplate = vm::deployTemplate
+                        )
+                        Dest.TERMINAL -> TerminalScreen(
+                            vmRunning = vmRunning,
+                            containers = containers,
+                            selectedContainerId = terminalTarget,
+                            onSelectContainer = vm::setTerminalTarget,
+                            openWebSocket = vm::openTerminalSocket
+                        )
+                    }
+                }
+            }
+        }
+
+        if (operation.visible) {
+            OperationLogDialog(
+                title = operation.title,
+                lines = operation.lines,
+                running = operation.running,
+                onDismiss = vm::dismissOperationDialog
+            )
+        }
+    }
+}

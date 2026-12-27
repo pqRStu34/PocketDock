@@ -1,0 +1,36 @@
+#!/bin/sh
+set -eu
+
+# Runs inside Alpine Linux ARM64 guest on first boot (or idempotently via OpenRC).
+mkdir -p /var/lib/pocketdock/stacks /etc/docker /var/lib/docker
+
+if [ -f /etc/pocketdock/resolv.conf.template ]; then
+    cp /etc/pocketdock/resolv.conf.template /etc/resolv.conf
+fi
+
+# Prefer overlay2 storage driver with cgroup v2-compatible defaults.
+if [ ! -f /etc/docker/daemon.json ]; then
+    cat > /etc/docker/daemon.json <<'EOF'
+{
+  "storage-driver": "overlay2",
+  "log-driver": "json-file",
+  "log-opts": {
+    "max-size": "10m",
+    "max-file": "3"
+  },
+  "dns": ["8.8.8.8", "1.1.1.1"]
+}
+EOF
+fi
+
+# Enable persistent dockerd + pocketdock-agent services via OpenRC.
+if command -v rc-update >/dev/null 2>&1; then
+    rc-update add cgroups sysinit 2>/dev/null || true
+    rc-update add docker default 2>/dev/null || true
+    rc-update add pocketdock-agent default 2>/dev/null || true
+fi
+
+# Ensure a shared bridge network exists for Caddy / Supabase Lite / app templates.
+if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+    docker network inspect pocketdock_net >/dev/null 2>&1 || docker network create pocketdock_net >/dev/null 2>&1 || true
+fi

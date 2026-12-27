@@ -1,0 +1,101 @@
+package dev.pocketdock.ui.theme
+
+import android.os.Build
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Typography
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
+import dev.pocketdock.data.model.ThemePalette
+
+val AmoledBlack = Color(0xFF000000)
+val RunningGreen = Color(0xFF22C55E)
+val StartingAmber = Color(0xFFF59E0B)
+val ErrorRed = Color(0xFFEF4444)
+val LanOrange = Color(0xFFFB923C)
+
+private fun accentFor(palette: ThemePalette): Pair<Color, Color> = when (palette) {
+    ThemePalette.OCEAN -> Color(0xFF38BDF8) to Color(0xFF0284C7)
+    ThemePalette.EMERALD -> Color(0xFF34D399) to Color(0xFF059669)
+    ThemePalette.AMBER -> Color(0xFFFBBF24) to Color(0xFFD97706)
+    ThemePalette.VIOLET -> Color(0xFFA78BFA) to Color(0xFF7C3AED)
+}
+
+private val PocketDockTypography = Typography(
+    titleLarge = TextStyle(fontWeight = FontWeight.SemiBold, fontSize = 20.sp, letterSpacing = (-0.2).sp),
+    titleMedium = TextStyle(fontWeight = FontWeight.SemiBold, fontSize = 16.sp),
+    titleSmall = TextStyle(fontWeight = FontWeight.Medium, fontSize = 14.sp),
+    bodyMedium = TextStyle(fontSize = 14.sp, lineHeight = 20.sp),
+    bodySmall = TextStyle(fontSize = 12.sp, lineHeight = 16.sp),
+    labelMedium = TextStyle(fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Medium, fontSize = 11.sp),
+    labelSmall = TextStyle(fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Medium, fontSize = 10.sp)
+)
+
+@Composable
+fun PocketDockTheme(
+    darkTheme: Boolean = isSystemInDarkTheme(),
+    dynamicColor: Boolean = false,
+    amoledDark: Boolean = false,
+    palette: ThemePalette = ThemePalette.OCEAN,
+    content: @Composable () -> Unit
+) {
+    val context = LocalContext.current
+    val (accentDark, accentLight) = accentFor(palette)
+
+    val baseScheme = when {
+        dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
+            if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+        }
+        darkTheme -> darkColorScheme(
+            primary = accentDark,
+            onPrimary = Color(0xFF061522),
+            primaryContainer = accentLight.copy(alpha = 0.25f),
+            onPrimaryContainer = accentDark,
+            secondary = Color(0xFF94A3B8),
+            background = Color(0xFF0B111B),
+            surface = Color(0xFF111927),
+            surfaceVariant = Color(0xFF1A2436),
+            onBackground = Color(0xFFE5EDF5),
+            onSurface = Color(0xFFE5EDF5),
+            onSurfaceVariant = Color(0xFF9AA8B8),
+            outlineVariant = Color(0xFF233046)
+        )
+        else -> lightColorScheme(
+            primary = accentLight,
+            onPrimary = Color.White,
+            secondary = Color(0xFF475569),
+            background = Color(0xFFF4F7FA),
+            surface = Color.White,
+            surfaceVariant = Color(0xFFE9EFF6),
+            onBackground = Color(0xFF0F172A),
+            onSurface = Color(0xFF0F172A),
+            onSurfaceVariant = Color(0xFF475569),
+            outlineVariant = Color(0xFFD5DFEB)
+        )
+    }
+
+    val colorScheme = if (darkTheme && amoledDark) {
+        baseScheme.copy(
+            background = AmoledBlack,
+            surface = Color(0xFF0A0D12),
+            surfaceVariant = Color(0xFF141922)
+        )
+    } else {
+        baseScheme
+    }
+
+    MaterialTheme(
+        colorScheme = colorScheme,
+        typography = PocketDockTypography,
+        content = content
+    )
+}
