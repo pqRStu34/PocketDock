@@ -16,14 +16,17 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -34,12 +37,19 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import dev.pocketdock.data.model.BindScope
 import dev.pocketdock.data.model.DeviceDiagnostics
 import dev.pocketdock.data.model.PortForwardRule
@@ -66,7 +76,6 @@ fun DashboardScreen(
     onRestartHost: () -> Unit,
     onRefreshDiagnostics: () -> Unit,
     onOpenContainers: () -> Unit,
-    onOpenTemplates: () -> Unit,
     onCopyUrl: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -74,6 +83,7 @@ fun DashboardScreen(
     val notifLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { onRefreshDiagnostics() }
+    var showSetupDialog by remember { mutableStateOf(false) }
 
     val statusColor = when (vmState.phase) {
         VmPhase.RUNNING -> RunningGreen
@@ -82,40 +92,52 @@ fun DashboardScreen(
         VmPhase.STOPPED -> MaterialTheme.colorScheme.secondary
     }
 
+    val statusLabel = when (vmState.phase) {
+        VmPhase.ASSETS_MISSING -> "Setup Needed"
+        VmPhase.BOOTING_GUEST -> "Booting"
+        else -> vmState.phase.name.replace("_", " ")
+    }
+
+    val activeEndpoints = remember(portRules) { portRules.filter { it.enabled } }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        contentPadding = PaddingValues(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        // Droidspaces-inspired top Status Card with backend pill & controls
+        // Status Card (fixed pill layout: left Column weighted so pill never crushes vertically)
         item {
             Card(
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(12.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
             ) {
-                Column(modifier = Modifier.padding(16.dp)) {
+                Column(modifier = Modifier.padding(12.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.Top
                     ) {
-                        Column {
-                            Text("Docker Host Engine", style = MaterialTheme.typography.titleMedium)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "Docker Host Engine",
+                                style = MaterialTheme.typography.titleMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                             Spacer(Modifier.height(2.dp))
                             Text(
                                 text = vmState.message,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
-                        StatusPill(
-                            label = vmState.phase.name.replace("_", " "),
-                            color = statusColor
-                        )
+                        StatusPill(label = statusLabel, color = statusColor)
                     }
 
-                    Spacer(Modifier.height(12.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         StatusPill(label = "QEMU VM", color = MaterialTheme.colorScheme.primary, showDot = false)
                         if (vmState.dockerVersion.isNotBlank()) {
                             StatusPill(
@@ -133,28 +155,60 @@ fun DashboardScreen(
                         }
                     }
 
-                    Spacer(Modifier.height(14.dp))
+                    Spacer(Modifier.height(10.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        if (vmState.phase == VmPhase.STOPPED || vmState.phase == VmPhase.ERROR || vmState.phase == VmPhase.ASSETS_MISSING) {
-                            Button(onClick = onStartHost, modifier = Modifier.weight(1f)) {
-                                Icon(Icons.Default.PlayArrow, contentDescription = null)
-                                Spacer(Modifier.width(4.dp))
-                                Text("Start Host")
+                        when (vmState.phase) {
+                            VmPhase.ASSETS_MISSING -> {
+                                Button(
+                                    onClick = { showSetupDialog = true },
+                                    colors = ButtonDefaults.buttonColors(containerColor = StartingAmber),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(38.dp)
+                                ) {
+                                    Icon(Icons.Default.Build, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Finish VM Setup", style = MaterialTheme.typography.titleSmall)
+                                }
                             }
-                        } else {
-                            Button(
-                                onClick = onStopHost,
-                                colors = ButtonDefaults.buttonColors(containerColor = ErrorRed),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Icon(Icons.Default.Stop, contentDescription = null)
-                                Spacer(Modifier.width(4.dp))
-                                Text("Stop")
+                            VmPhase.STOPPED, VmPhase.ERROR -> {
+                                Button(
+                                    onClick = onStartHost,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(38.dp)
+                                ) {
+                                    Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Start Host", style = MaterialTheme.typography.titleSmall)
+                                }
                             }
-                            OutlinedButton(onClick = onRestartHost, modifier = Modifier.weight(1f)) {
-                                Icon(Icons.Default.Refresh, contentDescription = null)
-                                Spacer(Modifier.width(4.dp))
-                                Text("Restart")
+                            else -> {
+                                Button(
+                                    onClick = onStopHost,
+                                    colors = ButtonDefaults.buttonColors(containerColor = ErrorRed),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(38.dp)
+                                ) {
+                                    Icon(Icons.Default.Stop, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Stop", style = MaterialTheme.typography.titleSmall)
+                                }
+                                OutlinedButton(
+                                    onClick = onRestartHost,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(38.dp)
+                                ) {
+                                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Restart", style = MaterialTheme.typography.titleSmall)
+                                }
                             }
                         }
                     }
@@ -162,40 +216,46 @@ fun DashboardScreen(
             }
         }
 
-        // Quick counters row (Droidspaces-style)
+        // Quick counters row
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 Card(
                     onClick = onOpenContainers,
                     modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(12.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
                 ) {
-                    Column(modifier = Modifier.padding(14.dp)) {
-                        Text("RUNNING", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Spacer(Modifier.height(4.dp))
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        Text("CONTAINERS", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(Modifier.height(2.dp))
                         Text(
                             text = "${vmState.containersUp} / ${vmState.containersTotal}",
                             style = MaterialTheme.typography.titleLarge,
                             color = if (vmState.containersUp > 0) RunningGreen else MaterialTheme.colorScheme.onSurface
                         )
-                        Text("Containers", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("Running", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
+                val ipText = vmState.wifiIp.ifBlank { "127.0.0.1" }
                 Card(
-                    onClick = onOpenTemplates,
+                    onClick = {
+                        clipboard.setText(AnnotatedString(ipText))
+                        onCopyUrl("Copied IP $ipText")
+                    },
                     modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(12.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
                 ) {
-                    Column(modifier = Modifier.padding(14.dp)) {
+                    Column(modifier = Modifier.padding(12.dp)) {
                         Text("NETWORK IP", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Spacer(Modifier.height(4.dp))
+                        Spacer(Modifier.height(2.dp))
                         Text(
-                            text = vmState.wifiIp.ifBlank { "127.0.0.1" },
-                            style = MaterialTheme.typography.titleMedium
+                            text = ipText,
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
-                        Text("Tap for Templates", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("Tap to copy", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
@@ -206,10 +266,10 @@ fun DashboardScreen(
             item {
                 SectionHeader("Guest Telemetry")
                 Card(
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(12.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
                 ) {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         MetricMeter(
                             label = "CPU Usage",
                             valueText = String.format("%.1f%%", vmState.cpuPercent),
@@ -231,42 +291,45 @@ fun DashboardScreen(
             }
         }
 
-        // Active exposed services
-        if (portRules.isNotEmpty()) {
+        // Exposed Endpoints (only shown when user actually adds/runs services!)
+        if (activeEndpoints.isNotEmpty()) {
             item { SectionHeader("Exposed Endpoints") }
-            items(portRules.filter { it.enabled }) { rule ->
+            items(activeEndpoints, key = { it.id }) { rule ->
                 val url = rule.url(vmState.wifiIp)
                 Card(
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(10.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(rule.owner, style = MaterialTheme.typography.titleSmall)
+                            Text(rule.owner, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(
-                                text = "$url  →  :${rule.guestPort}/${rule.protocol}",
+                                text = "$url → :${rule.guestPort}/${rule.protocol}",
                                 style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.primary
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            StatusPill(
-                                label = rule.bindScope.name,
-                                color = if (rule.bindScope == BindScope.LAN) LanOrange else MaterialTheme.colorScheme.secondary,
-                                showDot = false
-                            )
-                            TextButton(onClick = {
+                        StatusPill(
+                            label = rule.bindScope.name,
+                            color = if (rule.bindScope == BindScope.LAN) LanOrange else MaterialTheme.colorScheme.secondary,
+                            showDot = false
+                        )
+                        TextButton(
+                            onClick = {
                                 clipboard.setText(AnnotatedString(url))
                                 onCopyUrl("Copied $url")
-                            }) {
-                                Text("Copy")
-                            }
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                        ) {
+                            Text("Copy", style = MaterialTheme.typography.bodySmall)
                         }
                     }
                 }
@@ -277,18 +340,21 @@ fun DashboardScreen(
         item {
             SectionHeader("Background Persistence")
             Card(
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(12.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
             ) {
-                Column(modifier = Modifier.padding(14.dp)) {
+                Column(modifier = Modifier.padding(12.dp)) {
                     DiagnosticsRow(
                         "Notifications",
-                        if (diagnostics.notificationsGranted) "Granted" else "Tap to Allow",
+                        if (diagnostics.notificationsGranted) "Granted" else "Action needed",
                         if (diagnostics.notificationsGranted) RunningGreen else StartingAmber
                     )
                     if (!diagnostics.notificationsGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        TextButton(onClick = { notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }) {
-                            Text("Enable Foreground Notification")
+                        TextButton(
+                            onClick = { notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) },
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+                        ) {
+                            Text("Enable Foreground Notification", style = MaterialTheme.typography.bodySmall)
                         }
                     }
                     DiagnosticsRow(
@@ -297,16 +363,19 @@ fun DashboardScreen(
                         if (diagnostics.batteryOptimizationIgnored) RunningGreen else StartingAmber
                     )
                     if (!diagnostics.batteryOptimizationIgnored) {
-                        TextButton(onClick = {
-                            runCatching {
-                                val intent = Intent(
-                                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-                                    Uri.parse("package:${context.packageName}")
-                                )
-                                context.startActivity(intent)
-                            }
-                        }) {
-                            Text("Set Battery to Unrestricted")
+                        TextButton(
+                            onClick = {
+                                runCatching {
+                                    val intent = Intent(
+                                        Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                        Uri.parse("package:${context.packageName}")
+                                    )
+                                    context.startActivity(intent)
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+                        ) {
+                            Text("Set Battery to Unrestricted", style = MaterialTheme.typography.bodySmall)
                         }
                     }
                     DiagnosticsRow(
@@ -318,34 +387,74 @@ fun DashboardScreen(
             }
         }
 
-        // Device Diagnostics card (Droidspaces-OSS signature touch)
+        // Device Diagnostics card (clean two-column layout, zero overlap)
         item {
             SectionHeader("Device Diagnostics") {
-                TextButton(onClick = onRefreshDiagnostics) { Text("Recheck") }
+                TextButton(
+                    onClick = onRefreshDiagnostics,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                ) {
+                    Text("Recheck", style = MaterialTheme.typography.bodySmall)
+                }
             }
             Card(
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(12.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
             ) {
-                Column(modifier = Modifier.padding(14.dp)) {
-                    DiagnosticsRow("Android Version", "${diagnostics.androidVersion} (API ${diagnostics.apiLevel})")
+                Column(modifier = Modifier.padding(12.dp)) {
+                    DiagnosticsRow("Android", "${diagnostics.androidVersion} (API ${diagnostics.apiLevel})")
                     DiagnosticsRow("Host Kernel", diagnostics.kernelVersion)
                     DiagnosticsRow("Guest Kernel", vmState.guestKernel.ifBlank { "VM stopped" })
-                    DiagnosticsRow("Architecture / ABIs", "${diagnostics.architecture} · ${diagnostics.supportedAbis}")
-                    DiagnosticsRow("Device RAM", "${diagnostics.totalRamMb} MB")
+                    DiagnosticsRow("ABIs", diagnostics.supportedAbis)
+                    DiagnosticsRow("RAM", "${diagnostics.totalRamMb} MB")
                     DiagnosticsRow("Free Storage", String.format("%.1f GB", diagnostics.freeStorageGb))
                     DiagnosticsRow(
                         "QEMU Binary",
-                        if (diagnostics.qemuBinaryReady) "Installed" else "Missing (run scripts/)",
+                        if (diagnostics.qemuBinaryReady) "Installed" else "Missing",
                         if (diagnostics.qemuBinaryReady) RunningGreen else ErrorRed
                     )
                     DiagnosticsRow(
-                        "Alpine Base Image",
-                        if (diagnostics.guestImageReady) "Ready" else "Missing (run scripts/)",
+                        "Alpine Image",
+                        if (diagnostics.guestImageReady) "Ready" else "Missing",
                         if (diagnostics.guestImageReady) RunningGreen else ErrorRed
                     )
                 }
             }
         }
+    }
+
+    if (showSetupDialog) {
+        AlertDialog(
+            onDismissRequest = { showSetupDialog = false },
+            title = { Text("VM Runtime Assets Missing", style = MaterialTheme.typography.titleMedium) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "This APK was built without the ARM64 QEMU engine and Alpine Linux Docker image, so the VM cannot start yet.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Text(
+                        "On Android 10–16, native executables must be packaged into the APK under jniLibs/arm64-v8a/ before building:",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        "1. ./scripts/build_alpine_base.sh\n   -> app/src/main/assets/vm/\n\n2. ./scripts/fetch_qemu_android.sh <tarball>\n   (or ./scripts/build_qemu_android.sh)\n   -> app/src/main/jniLibs/arm64-v8a/\n\n3. Rebuild & reinstall APK",
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 10.sp,
+                        lineHeight = 14.sp,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        "Status: QEMU=${if (diagnostics.qemuBinaryReady) "OK" else "MISSING"}, Image=${if (diagnostics.guestImageReady) "OK" else "MISSING"}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = ErrorRed
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showSetupDialog = false }) { Text("Close") }
+            }
+        )
     }
 }

@@ -8,11 +8,15 @@ if [ -f /etc/pocketdock/resolv.conf.template ]; then
     cp /etc/pocketdock/resolv.conf.template /etc/resolv.conf
 fi
 
-# Prefer overlay2 storage driver with cgroup v2-compatible defaults.
+# Use overlay2 when the guest kernel supports it; otherwise fall back to vfs so dockerd boots cleanly.
 if [ ! -f /etc/docker/daemon.json ]; then
-    cat > /etc/docker/daemon.json <<'EOF'
+    DRIVER="vfs"
+    if grep -q overlay /proc/filesystems 2>/dev/null || modprobe overlay 2>/dev/null; then
+        DRIVER="overlay2"
+    fi
+    cat > /etc/docker/daemon.json <<EOF
 {
-  "storage-driver": "overlay2",
+  "storage-driver": "${DRIVER}",
   "log-driver": "json-file",
   "log-opts": {
     "max-size": "10m",

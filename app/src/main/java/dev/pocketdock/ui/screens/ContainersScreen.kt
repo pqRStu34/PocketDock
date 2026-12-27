@@ -105,8 +105,8 @@ fun ContainersScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            contentPadding = PaddingValues(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             item {
                 Row(
@@ -114,12 +114,12 @@ fun ContainersScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf("all" to "All", "running" to "Running", "stopped" to "Stopped").forEach { (key, label) ->
                             FilterChip(
                                 selected = filter == key,
                                 onClick = { filter = key },
-                                label = { Text(label) }
+                                label = { Text(label, style = MaterialTheme.typography.bodySmall, maxLines = 1) }
                             )
                         }
                     }
@@ -132,12 +132,12 @@ fun ContainersScreen(
             if (!vmRunning) {
                 item {
                     Card(
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(12.dp),
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
                     ) {
                         Text(
-                            text = "Start the Docker Host Engine on the Home tab to manage containers.",
-                            modifier = Modifier.padding(16.dp),
+                            text = "Start the Docker Host Engine on Home to manage containers.",
+                            modifier = Modifier.padding(12.dp),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -146,12 +146,12 @@ fun ContainersScreen(
             } else if (filtered.isEmpty()) {
                 item {
                     Card(
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(12.dp),
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
                     ) {
                         Text(
-                            text = "No containers found. Tap + to pull & run an image, or deploy a 1-click template.",
-                            modifier = Modifier.padding(16.dp),
+                            text = "No containers yet. Tap + to pull and run any ARM64 Docker image.",
+                            modifier = Modifier.padding(12.dp),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

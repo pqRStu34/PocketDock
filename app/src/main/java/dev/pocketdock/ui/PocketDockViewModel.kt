@@ -4,7 +4,6 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.pocketdock.PocketDockApp
-import dev.pocketdock.data.model.AppTemplate
 import dev.pocketdock.data.model.BindScope
 import dev.pocketdock.data.model.ContainerSummary
 import dev.pocketdock.data.model.DeviceDiagnostics
@@ -19,7 +18,6 @@ import dev.pocketdock.data.model.VolumeSummary
 import dev.pocketdock.data.remote.RunContainerPayload
 import dev.pocketdock.engine.DeviceDiagnosticsProvider
 import dev.pocketdock.service.DockerHostService
-import dev.pocketdock.templates.BuiltInTemplates
 import dev.pocketdock.templates.ComposePortParser
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -248,32 +246,6 @@ class PocketDockViewModel(application: Application) : AndroidViewModel(applicati
                 }
                 .onFailure { _toastMessage.value = "Delete failed: ${it.message}" }
         }
-    }
-
-    fun deployTemplate(template: AppTemplate, userSecrets: Map<String, String>, exposeLan: Boolean) {
-        val resolved = BuiltInTemplates.resolveSecrets(template, userSecrets)
-        // Persist user-supplied ingress secrets encrypted in Android Keystore.
-        template.secretFields.filter { it.secret }.forEach { spec ->
-            val v = resolved[spec.key].orEmpty()
-            if (v.isNotBlank()) app.secretStore.putSecret("tpl_${template.id}_${spec.key}", v)
-        }
-        val compose = template.buildCompose(resolved)
-        val env = template.buildEnv(resolved)
-        val priority = if (template.isIngress) 20 else if (template.category == "Database") 10 else 50
-        saveAndDeployStack(template.id, compose, env, priority = priority)
-        if (exposeLan && template.defaultPorts.isNotEmpty()) {
-            viewModelScope.launch {
-                val updated = portRules.value.map { rule ->
-                    if (rule.owner == template.id) rule.copy(bindScope = BindScope.LAN) else rule
-                }
-                app.preferencesStore.savePortRules(updated)
-                app.vmManager.syncPortRules(updated)
-            }
-        }
-    }
-
-    fun getSavedTemplateSecret(templateId: String, key: String): String {
-        return app.secretStore.getSecret("tpl_${templateId}_$key")
     }
 
     fun togglePortScope(rule: PortForwardRule, targetScope: BindScope) {

@@ -44,7 +44,8 @@ class AssetExtractor(private val context: Context) {
 
     fun hasBundledAssets(): Boolean {
         val entries = runCatching { context.assets.list("vm")?.toSet() ?: emptySet() }.getOrDefault(emptySet())
-        return entries.contains("vmlinuz") && entries.contains("initramfs") && entries.contains("base.qcow2.gz")
+        val hasBase = entries.contains("base.qcow2") || entries.contains("base.qcow2.gz")
+        return entries.contains("vmlinuz") && entries.contains("initramfs") && hasBase
     }
 
     suspend fun ensureExtracted(onProgress: (String) -> Unit = {}): VmPaths = withContext(Dispatchers.IO) {
@@ -59,9 +60,18 @@ class AssetExtractor(private val context: Context) {
             onProgress("Extracting initramfs...")
             copyAsset("vm/initramfs", paths.initramfs)
         }
-        if (!paths.baseImage.exists() && assetExists("vm/base.qcow2.gz")) {
-            onProgress("Decompressing Alpine Docker image...")
-            gunzipAsset("vm/base.qcow2.gz", paths.baseImage)
+        if (!paths.baseImage.exists()) {
+            when {
+                // aapt2 may transparently decompress .gz assets and drop the extension.
+                assetExists("vm/base.qcow2") -> {
+                    onProgress("Copying Alpine Docker image...")
+                    copyAsset("vm/base.qcow2", paths.baseImage)
+                }
+                assetExists("vm/base.qcow2.gz") -> {
+                    onProgress("Decompressing Alpine Docker image...")
+                    gunzipAsset("vm/base.qcow2.gz", paths.baseImage)
+                }
+            }
         }
         // Only initialize user.qcow2 once so containers, images & volumes survive updates.
         if (!paths.userDisk.exists() && paths.baseImage.exists()) {

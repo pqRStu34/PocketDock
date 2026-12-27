@@ -6,7 +6,6 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
-import dev.pocketdock.data.model.BindScope
 import dev.pocketdock.data.model.PortForwardRule
 import dev.pocketdock.data.model.ThemePalette
 import dev.pocketdock.data.model.VmConfig
@@ -86,26 +85,9 @@ class PreferencesStore(private val context: Context) {
         private val KEY_AMOLED = booleanPreferencesKey("amoled_dark")
         private val KEY_DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color")
         private val KEY_PALETTE = stringPreferencesKey("theme_palette")
-        private val KEY_PORT_RULES = stringPreferencesKey("port_rules_json")
+        private val KEY_PORT_RULES = stringPreferencesKey("user_port_rules_json")
         private val KEY_STACK_PRIORITIES = stringPreferencesKey("stack_priorities_json")
 
-        fun defaultPortRules(): List<PortForwardRule> = listOf(
-            PortForwardRule(
-                id = "pb-8090",
-                owner = "pocketbase",
-                hostPort = 8090,
-                guestPort = 8090,
-                bindScope = BindScope.LOCALHOST,
-                enabled = true
-            ),
-            PortForwardRule(
-                id = "node-3000",
-                owner = "node-app",
-                hostPort = 3000,
-                guestPort = 3000,
-                bindScope = BindScope.LOCALHOST,
-                enabled = true
-            )
-        )
+        fun defaultPortRules(): List<PortForwardRule> = emptyList()
     }
 }

@@ -1,23 +1,26 @@
 package dev.pocketdock
 
+import dev.pocketdock.data.local.PreferencesStore
 import dev.pocketdock.data.model.BindScope
 import dev.pocketdock.data.model.PortForwardRule
+import dev.pocketdock.data.model.VmConfig
 import dev.pocketdock.engine.PortForwardManager
 import dev.pocketdock.engine.QmpClient
 import dev.pocketdock.engine.VmManager
 import dev.pocketdock.engine.VmPaths
-import dev.pocketdock.data.model.VmConfig
-import dev.pocketdock.templates.BuiltInTemplates
 import dev.pocketdock.templates.ComposePortParser
-import dev.pocketdock.templates.SupabaseJwtGenerator
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
-import java.util.Base64
 
 class CoreEngineTest {
+
+    @Test
+    fun defaultPortRulesAreEmpty() {
+        assertTrue(PreferencesStore.defaultPortRules().isEmpty())
+    }
 
     @Test
     fun qmpFormatsLocalhostAndLanForwards() {
@@ -87,36 +90,6 @@ class CoreEngineTest {
 
         val envs = ComposePortParser.extractEnvPlaceholders(yaml)
         assertEquals(listOf("API_KEY", "DB_HOST"), envs)
-    }
-
-    @Test
-    fun supabaseJwtGeneratorProducesValidThreePartHs256Token() {
-        val secret = SupabaseJwtGenerator.randomHex(24)
-        val jwt = SupabaseJwtGenerator.generateRoleJwt(secret, "anon", issuedAtSec = 1700000000L)
-        val parts = jwt.split(".")
-        assertEquals(3, parts.size)
-        val header = String(Base64.getUrlDecoder().decode(parts[0]))
-        val payload = String(Base64.getUrlDecoder().decode(parts[1]))
-        assertTrue(header.contains("\"HS256\""))
-        assertTrue(payload.contains("\"role\":\"anon\""))
-        assertTrue(payload.contains("\"iss\":\"supabase\""))
-    }
-
-    @Test
-    fun builtInTemplatesResolveAndGenerateValidCompose() {
-        assertTrue(BuiltInTemplates.all.any { it.id == "pocketbase" })
-        assertTrue(BuiltInTemplates.all.any { it.id == "supabase-lite" })
-        assertTrue(BuiltInTemplates.all.any { it.id == "node-app" })
-        assertTrue(BuiltInTemplates.all.any { it.id == "cloudflared" })
-        assertTrue(BuiltInTemplates.all.any { it.id == "tailscale" })
-
-        val sb = BuiltInTemplates.all.first { it.id == "supabase-lite" }
-        val resolved = BuiltInTemplates.resolveSecrets(sb, emptyMap())
-        val env = sb.buildEnv(resolved)
-        assertTrue(env.contains("POSTGRES_PASSWORD="))
-        assertTrue(env.contains("JWT_SECRET="))
-        assertTrue(env.contains("ANON_KEY="))
-        assertTrue(env.contains("SERVICE_ROLE_KEY="))
     }
 
     @Test

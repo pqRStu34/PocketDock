@@ -189,28 +189,3 @@ data class LogEntry(
     val stream: String,
     val line: String
 )
-
-data class SecretFieldSpec(
-    val key: String,
-    val label: String,
-    val hint: String,
-    val autoGenerate: Boolean = false,
-    val secret: Boolean = true
-)
-
-data class AppTemplate(
-    val id: String,
-    val name: String,
-    val category: String,
-    val description: String,
-    val ramEstimateMb: Int,
-    val diskEstimateMb: Int,
-    val defaultPorts: List<Pair<Int, Int>>, // guestPort to hostPort
-    val secretFields: List<SecretFieldSpec> = emptyList(),
-    val notes: String = "",
-    val isIngress: Boolean = false,
-    val buildCompose: (secrets: Map<String, String>) -> String,
-    val buildEnv: (secrets: Map<String, String>) -> String = { map ->
-        map.entries.joinToString("\n") { "${it.key}=${it.value}" }
-    }
-)

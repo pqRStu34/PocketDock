@@ -56,16 +56,16 @@ fun SettingsScreen(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        contentPadding = PaddingValues(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         item {
             SectionHeader("VM Resources")
             Card(
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(12.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
             ) {
-                Column(modifier = Modifier.padding(14.dp)) {
+                Column(modifier = Modifier.padding(12.dp)) {
                     Text("vCPU Cores: ${config.vcpus}", style = MaterialTheme.typography.titleSmall)
                     Slider(
                         value = config.vcpus.toFloat(),
@@ -73,7 +73,7 @@ fun SettingsScreen(
                         valueRange = 1f..4f,
                         steps = 2
                     )
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(4.dp))
                     Text("Guest RAM: ${config.ramMb} MB (safe max ${maxVmRam} MB)", style = MaterialTheme.typography.titleSmall)
                     Slider(
                         value = config.ramMb.toFloat().coerceIn(512f, maxVmRam.toFloat()),
@@ -84,7 +84,7 @@ fun SettingsScreen(
                         valueRange = 512f..maxVmRam.toFloat()
                     )
                     Text(
-                        "Tip: PocketBase & Node run well at 1024–1536 MB. Supabase Lite needs 2560+ MB.",
+                        "Allocate enough RAM for the Docker stacks you plan to run.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

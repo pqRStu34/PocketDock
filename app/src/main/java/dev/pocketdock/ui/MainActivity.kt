@@ -8,7 +8,6 @@ import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Settings
@@ -17,6 +16,7 @@ import androidx.compose.material.icons.filled.ViewInAr
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
@@ -29,10 +29,13 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import kotlinx.coroutines.launch
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.pocketdock.data.model.VmPhase
 import dev.pocketdock.ui.components.OperationLogDialog
@@ -40,15 +43,14 @@ import dev.pocketdock.ui.screens.ContainersScreen
 import dev.pocketdock.ui.screens.DashboardScreen
 import dev.pocketdock.ui.screens.SettingsScreen
 import dev.pocketdock.ui.screens.StacksScreen
-import dev.pocketdock.ui.screens.TemplatesScreen
 import dev.pocketdock.ui.screens.TerminalScreen
 import dev.pocketdock.ui.theme.PocketDockTheme
+import kotlinx.coroutines.launch
 
 private enum class Dest(val label: String, val icon: ImageVector) {
     HOME("Home", Icons.Default.Home),
     CONTAINERS("Containers", Icons.Default.ViewInAr),
     STACKS("Stacks", Icons.Default.Layers),
-    TEMPLATES("Templates", Icons.Default.Apps),
     TERMINAL("Terminal", Icons.Default.Terminal)
 }
 
@@ -90,7 +92,7 @@ private fun PocketDockRoot(vm: PocketDockViewModel) {
     var currentDest by remember { mutableStateOf(Dest.HOME) }
     var showSettings by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
-    val uiScope = androidx.compose.runtime.rememberCoroutineScope()
+    val uiScope = rememberCoroutineScope()
 
     LaunchedEffect(toast) {
         if (!toast.isNullOrBlank()) {
@@ -108,8 +110,14 @@ private fun PocketDockRoot(vm: PocketDockViewModel) {
         Scaffold(
             topBar = {
                 TopAppBar(
+                    expandedHeight = 48.dp,
                     title = {
-                        Text(if (showSettings) "Settings" else "PocketDock · ${currentDest.label}")
+                        Text(
+                            text = if (showSettings) "Settings" else "PocketDock · ${currentDest.label}",
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     },
                     actions = {
                         IconButton(onClick = { showSettings = !showSettings }) {
@@ -120,13 +128,21 @@ private fun PocketDockRoot(vm: PocketDockViewModel) {
             },
             bottomBar = {
                 if (!showSettings) {
-                    NavigationBar {
+                    NavigationBar(tonalElevation = 0.dp) {
                         Dest.entries.forEach { dest ->
                             NavigationBarItem(
                                 selected = currentDest == dest,
                                 onClick = { currentDest = dest },
                                 icon = { Icon(dest.icon, contentDescription = dest.label) },
-                                label = { Text(dest.label) }
+                                label = {
+                                    Text(
+                                        text = dest.label,
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             )
                         }
                     }
@@ -155,7 +171,6 @@ private fun PocketDockRoot(vm: PocketDockViewModel) {
                             onRestartHost = vm::restartHost,
                             onRefreshDiagnostics = vm::refreshDiagnostics,
                             onOpenContainers = { currentDest = Dest.CONTAINERS },
-                            onOpenTemplates = { currentDest = Dest.TEMPLATES },
                             onCopyUrl = { msg ->
                                 uiScope.launch { snackbarHostState.showSnackbar(msg) }
                             }
@@ -185,12 +200,6 @@ private fun PocketDockRoot(vm: PocketDockViewModel) {
                             onSaveAndDeploy = vm::saveAndDeployStack,
                             onAction = vm::stackAction,
                             onDelete = vm::deleteStack
-                        )
-                        Dest.TEMPLATES -> TemplatesScreen(
-                            vmRunning = vmRunning,
-                            deviceRamMb = diagnostics.totalRamMb,
-                            getSavedSecret = vm::getSavedTemplateSecret,
-                            onDeployTemplate = vm::deployTemplate
                         )
                         Dest.TERMINAL -> TerminalScreen(
                             vmRunning = vmRunning,
