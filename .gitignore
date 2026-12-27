@@ -20,5 +20,9 @@ app/src/main/assets/vm/vmlinuz
 app/src/main/assets/vm/initramfs
 app/src/main/jniLibs/arm64-v8a/*.so*
 
+# Python
+__pycache__/
+*.pyc
+
 # OS
 .DS_Store
