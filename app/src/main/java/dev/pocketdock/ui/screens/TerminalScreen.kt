@@ -24,6 +24,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Refresh
@@ -46,6 +47,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
@@ -75,13 +78,18 @@ fun TerminalScreen(
     selectedTarget: String,
     onSelectTarget: (String) -> Unit,
     createLocalSession: (onOutput: (String) -> Unit) -> LocalTerminalSession,
-    openWebSocket: (containerId: String?, listener: WebSocketListener) -> WebSocket
+    openWebSocket: (containerId: String?, listener: WebSocketListener) -> WebSocket,
+    onExecCommand: suspend (containerId: String?, command: String) -> Result<Pair<String, Int>>,
+    onShowMessage: (String) -> Unit
 ) {
+    val clipboard = LocalClipboardManager.current
     val lines = remember { mutableStateListOf<String>() }
     val history = remember { mutableStateListOf<String>() }
     var historyIdx by remember { mutableIntStateOf(-1) }
     var input by remember { mutableStateOf("") }
     var connected by remember { mutableStateOf(false) }
+    var httpFallback by remember { mutableStateOf(false) }
+    var runningExec by remember { mutableStateOf(false) }
     var sessionCounter by remember { mutableIntStateOf(0) }
     var activeSocket by remember { mutableStateOf<WebSocket?>(null) }
     var activeLocal by remember { mutableStateOf<LocalTerminalSession?>(null) }
@@ -91,6 +99,7 @@ fun TerminalScreen(
     val runningContainers = remember(containers) { containers.filter { it.isRunning } }
     val isHostMode = selectedTarget == TERMINAL_HOST
     val containerIdForWs = if (selectedTarget == TERMINAL_HOST || selectedTarget == TERMINAL_VM) null else selectedTarget
+    val canSend = connected || (httpFallback && vmRunning && !isHostMode)
 
     fun appendLines(rawChunk: String) {
         val parts = rawChunk.replace("\r\n", "\n").replace("\r", "\n").split("\n")
@@ -111,6 +120,7 @@ fun TerminalScreen(
 
     DisposableEffect(vmRunning, selectedTarget, sessionCounter) {
         lines.clear()
+        httpFallback = false
         if (isHostMode) {
             activeSocket = null
             val local = createLocalSession { chunk -> appendLines(chunk) }
@@ -148,17 +158,20 @@ fun TerminalScreen(
                     override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                         uiScope.launch {
                             connected = false
+                            httpFallback = true
                             val httpInfo = if (response != null) " HTTP ${response.code} ${response.message}" else ""
                             val errInfo = "${t.javaClass.simpleName}: ${t.message ?: "EOF"}$httpInfo"
-                            lines.add("ERROR: disconnected ($errInfo)")
+                            lines.add("ERROR: WS disconnected ($errInfo)")
+                            lines.add("[WARN] Switched to HTTP command mode (commands still work).")
                         }
                     }
 
                     override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                         uiScope.launch {
                             connected = false
+                            httpFallback = true
                             val detail = if (reason.isNotBlank()) " ($code: $reason)" else " ($code)"
-                            lines.add("[WARN] session closed$detail")
+                            lines.add("[WARN] WS closed$detail — using HTTP command mode.")
                         }
                     }
                 }
@@ -166,6 +179,7 @@ fun TerminalScreen(
             activeSocket = ws
             onDispose {
                 connected = false
+                httpFallback = false
                 ws.close(1000, "screen disposed")
             }
         }
@@ -193,15 +207,30 @@ fun TerminalScreen(
         }
         if (isHostMode) {
             activeLocal?.executeLine(clean)
-        } else {
+        } else if (connected) {
             lines.add("$ $clean")
             activeSocket?.send((clean + "\n").toByteArray(Charsets.UTF_8).toByteString())
+        } else if (httpFallback && vmRunning) {
+            if (clean.isEmpty() || runningExec) return
+            lines.add("$ $clean")
+            runningExec = true
+            uiScope.launch {
+                val res = onExecCommand(containerIdForWs, clean)
+                runningExec = false
+                res.onSuccess { (out, code) ->
+                    if (out.isNotEmpty()) appendLines(out)
+                    if (code != 0) lines.add("[exit $code]")
+                    lines.add("@@PROMPT:${containerIdForWs?.take(8) ?: "VM"}:~")
+                }.onFailure { e ->
+                    lines.add("ERROR: ${e.message}")
+                }
+            }
         }
     }
 
     fun sendRawControl(seq: String) {
         if (isHostMode) activeLocal?.sendControl(seq)
-        else activeSocket?.send(seq.toByteArray(Charsets.UTF_8).toByteString())
+        else if (connected) activeSocket?.send(seq.toByteArray(Charsets.UTF_8).toByteString())
     }
 
     Column(
@@ -229,9 +258,26 @@ fun TerminalScreen(
                 }
             }
             StatusPill(
-                label = if (connected) (if (isHostMode) "HOST" else "LIVE") else "OFF",
-                color = if (connected) RunningGreen else ErrorRed
+                label = when {
+                    connected && isHostMode -> "HOST"
+                    connected -> "LIVE"
+                    httpFallback && vmRunning -> "HTTP"
+                    else -> "OFF"
+                },
+                color = if (canSend) RunningGreen else ErrorRed
             )
+            IconButton(
+                onClick = {
+                    val text = lines.joinToString("\n")
+                    if (text.isNotEmpty()) {
+                        clipboard.setText(AnnotatedString(text))
+                        onShowMessage("Copied ${lines.size} terminal lines")
+                    }
+                },
+                modifier = Modifier.size(32.dp)
+            ) {
+                Icon(Icons.Default.ContentCopy, contentDescription = "Copy terminal output", modifier = Modifier.size(16.dp))
+            }
             IconButton(onClick = { sessionCounter++ }, modifier = Modifier.size(32.dp)) {
                 Icon(Icons.Default.Refresh, contentDescription = "Restart session", modifier = Modifier.size(18.dp))
             }
@@ -272,7 +318,7 @@ fun TerminalScreen(
                 listOf("ls" to "ls -la", "docker ps" to "docker ps", "clear" to "clear")
             }
             quick.forEach { (label, cmd) ->
-                KeyCap(label, enabled = connected) { sendCommandLine(cmd) }
+                KeyCap(label, enabled = canSend && !runningExec) { sendCommandLine(cmd) }
             }
             KeyCap("↑", enabled = history.isNotEmpty()) {
                 val next = if (historyIdx < 0) history.lastIndex else (historyIdx - 1).coerceAtLeast(0)
@@ -290,8 +336,8 @@ fun TerminalScreen(
             }
             KeyCap("Ctrl+C", enabled = connected) { sendRawControl("\u0003") }
             KeyCap("Tab", enabled = connected) { sendRawControl("\t") }
-            KeyCap("/", enabled = connected) { input += "/" }
-            KeyCap("|", enabled = connected) { input += "|" }
+            KeyCap("/", enabled = canSend) { input += "/" }
+            KeyCap("|", enabled = canSend) { input += "|" }
         }
 
         Row(
@@ -311,7 +357,7 @@ fun TerminalScreen(
                 },
                 textStyle = MaterialTheme.typography.labelMedium.copy(color = MaterialTheme.colorScheme.onSurface),
                 singleLine = true,
-                enabled = connected,
+                enabled = canSend,
                 shape = SharpBadgeShape,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                 keyboardActions = KeyboardActions(onSend = {
@@ -325,8 +371,8 @@ fun TerminalScreen(
                 modifier = Modifier
                     .size(48.dp)
                     .clip(SharpBadgeShape)
-                    .background(if (connected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant)
-                    .clickable(enabled = connected) {
+                    .background(if (canSend && !runningExec) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant)
+                    .clickable(enabled = canSend && !runningExec) {
                         sendCommandLine(input)
                         input = ""
                     }
@@ -334,7 +380,7 @@ fun TerminalScreen(
                 Icon(
                     Icons.AutoMirrored.Filled.Send,
                     contentDescription = "Send",
-                    tint = if (connected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    tint = if (canSend && !runningExec) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(18.dp)
                 )
             }

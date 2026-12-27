@@ -1,6 +1,8 @@
 package dev.pocketdock.ui.screens
 
+import android.widget.Toast
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -49,6 +51,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -58,6 +63,8 @@ import dev.pocketdock.data.model.LogEntry
 import dev.pocketdock.data.model.PortForwardRule
 import dev.pocketdock.ui.components.LanWarningDialog
 import dev.pocketdock.ui.components.SectionHeader
+import dev.pocketdock.ui.components.SharpBadgeShape
+import dev.pocketdock.ui.components.SharpCardShape
 import dev.pocketdock.ui.components.StatusPill
 import dev.pocketdock.ui.theme.ErrorRed
 import dev.pocketdock.ui.theme.LanOrange
@@ -375,20 +382,24 @@ private fun ContainerLogsDialog(
     entries: List<LogEntry>,
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val listState = rememberLazyListState()
     LaunchedEffect(entries.size) {
         if (entries.isNotEmpty()) listState.animateScrollToItem(entries.lastIndex)
     }
     AlertDialog(
         onDismissRequest = onDismiss,
+        shape = SharpCardShape,
         title = { Text("Logs · $title", style = MaterialTheme.typography.titleMedium) },
         text = {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 200.dp, max = 380.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(SharpBadgeShape)
                     .background(Color(0xFF060A10))
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, SharpBadgeShape)
                     .padding(10.dp)
             ) {
                 if (entries.isEmpty()) {
@@ -408,8 +419,18 @@ private fun ContainerLogsDialog(
                 }
             }
         },
+        dismissButton = {
+            TextButton(
+                enabled = entries.isNotEmpty(),
+                onClick = {
+                    clipboard.setText(AnnotatedString(entries.joinToString("\n") { it.line }))
+                    Toast.makeText(context, "Copied ${entries.size} log lines", Toast.LENGTH_SHORT).show()
+                },
+                shape = SharpBadgeShape
+            ) { Text("Copy All") }
+        },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Close") }
+            TextButton(onClick = onDismiss, shape = SharpBadgeShape) { Text("Close") }
         }
     )
 }

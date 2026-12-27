@@ -46,6 +46,9 @@ private data class PullPayload(val image: String)
 @Serializable
 private data class SaveStackPayload(val composeYaml: String, val envContent: String)
 
+@Serializable
+private data class TerminalExecPayload(val container: String = "", val command: String, val cwd: String = "")
+
 class AgentApiClient(
     private val baseUrl: String = "http://127.0.0.1:7080",
     private val tokenProvider: () -> String,
@@ -204,6 +207,37 @@ class AgentApiClient(
             .build()
         return streamClient.newWebSocket(req, listener)
     }
+
+    suspend fun execTerminalCommand(containerId: String?, command: String, cwd: String = ""): Result<Pair<String, Int>> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val payload = json.encodeToString(
+                    TerminalExecPayload(
+                        container = containerId.orEmpty(),
+                        command = command,
+                        cwd = cwd
+                    )
+                )
+                val req = Request.Builder()
+                    .url("$baseUrl/v1/terminal/exec")
+                    .withAuth()
+                    .post(payload.toRequestBody(jsonMedia))
+                    .build()
+                client.newBuilder()
+                    .readTimeout(65, TimeUnit.SECONDS)
+                    .build()
+                    .newCall(req)
+                    .execute()
+                    .use { resp ->
+                        val text = resp.body?.string().orEmpty()
+                        if (!resp.isSuccessful) error("HTTP ${resp.code}: $text")
+                        val obj = json.decodeFromString<JsonObject>(text)
+                        val out = obj["output"]?.jsonPrimitive?.content.orEmpty()
+                        val code = obj["exitCode"]?.jsonPrimitive?.content?.toIntOrNull() ?: 0
+                        out to code
+                    }
+            }
+        }
 
     private fun <T> streamSse(
         request: Request,

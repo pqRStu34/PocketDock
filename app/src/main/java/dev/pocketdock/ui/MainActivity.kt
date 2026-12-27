@@ -272,7 +272,9 @@ private fun PocketDockRoot(vm: PocketDockViewModel) {
                             selectedTarget = terminalTarget,
                             onSelectTarget = vm::setTerminalTarget,
                             createLocalSession = vm::createLocalTerminalSession,
-                            openWebSocket = vm::openTerminalSocket
+                            openWebSocket = vm::openTerminalSocket,
+                            onExecCommand = vm::execTerminalCommand,
+                            onShowMessage = { msg -> uiScope.launch { snackbarHostState.showSnackbar(msg) } }
                         )
                     }
                 }

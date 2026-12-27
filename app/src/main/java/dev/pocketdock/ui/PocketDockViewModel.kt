@@ -210,6 +210,9 @@ class PocketDockViewModel(application: Application) : AndroidViewModel(applicati
     fun openTerminalSocket(containerId: String?, listener: okhttp3.WebSocketListener) =
         app.apiClient.openTerminalWebSocket(containerId, listener)
 
+    suspend fun execTerminalCommand(containerId: String?, command: String): Result<Pair<String, Int>> =
+        app.apiClient.execTerminalCommand(containerId, command)
+
     suspend fun loadStackDetail(name: String): StackSummary? {
         return app.apiClient.getStack(name).getOrNull()
     }

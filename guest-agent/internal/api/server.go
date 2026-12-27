@@ -62,6 +62,7 @@ func (s *Server) Handler() http.Handler {
 	authed.HandleFunc("POST /v1/stacks/{name}/{action}", s.handleStackAction)
 
 	authed.HandleFunc("GET /v1/terminal/ws", s.handleTerminalWS)
+	authed.HandleFunc("POST /v1/terminal/exec", s.handleTerminalExec)
 
 	root.Handle("/v1/", auth.BearerMiddleware(s.token, authed))
 	return root

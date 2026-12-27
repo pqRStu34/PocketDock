@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -120,5 +121,33 @@ func TestTerminalWebSocketRoundTripAndCloseFrame(t *testing.T) {
 	}
 	if !gotClose {
 		t.Fatalf("expected graceful RFC 6455 close frame (opcode 8) when shell exited")
+	}
+}
+
+func TestTerminalExecHTTP(t *testing.T) {
+	srv := NewServer(docker.NewClient("/var/run/docker.sock"), docker.NewStackManager(t.TempDir()), "tok", t.TempDir())
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	client := ts.Client()
+	reqBody := strings.NewReader(`{"container":"","command":"echo EXEC_OK && exit 3"}`)
+	req, err := http.NewRequest("POST", ts.URL+"/v1/terminal/exec", reqBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer tok")
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("expected 200, got %d", resp.StatusCode)
+	}
+	bodyBytes, _ := io.ReadAll(resp.Body)
+	body := string(bodyBytes)
+	if !strings.Contains(body, "EXEC_OK") || !strings.Contains(body, `"exitCode":3`) {
+		t.Fatalf("unexpected response: %s", body)
 	}
 }

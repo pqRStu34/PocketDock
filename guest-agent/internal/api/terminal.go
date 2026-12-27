@@ -10,6 +10,7 @@ import (
 	"errors"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -48,6 +49,12 @@ func upgradeWebSocket(w http.ResponseWriter, r *http.Request) (*wsConn, error) {
 	conn, buf, err := hj.Hijack()
 	if err != nil {
 		return nil, err
+	}
+	// Ensure no inherited HTTP server deadline cuts off the long-lived terminal stream.
+	_ = conn.SetDeadline(time.Time{})
+	if tc, ok := conn.(*net.TCPConn); ok {
+		_ = tc.SetKeepAlive(true)
+		_ = tc.SetKeepAlivePeriod(15 * time.Second)
 	}
 	h := sha1.Sum([]byte(key + wsGUID))
 	accept := base64.StdEncoding.EncodeToString(h[:])
@@ -324,6 +331,7 @@ func (s *Server) handleTerminalWS(w http.ResponseWriter, r *http.Request) {
 	for {
 		opcode, payload, rerr := ws.ReadMessage()
 		if rerr != nil {
+			closeReason = "ws_read: " + rerr.Error()
 			if rerr != io.EOF {
 				log.Printf("terminal: ws read error (container=%q): %v", containerID, rerr)
 			}
@@ -331,6 +339,17 @@ func (s *Server) handleTerminalWS(w http.ResponseWriter, r *http.Request) {
 		}
 		switch opcode {
 		case 8: // close
+			if len(payload) >= 2 {
+				ccode := binary.BigEndian.Uint16(payload[:2])
+				creason := strings.TrimSpace(string(payload[2:]))
+				if creason != "" {
+					closeReason = "client_close " + strconv.Itoa(int(ccode)) + ": " + creason
+				} else {
+					closeReason = "client_close " + strconv.Itoa(int(ccode))
+				}
+			} else {
+				closeReason = "client_close"
+			}
 			return
 		case 9: // ping
 			_ = ws.WriteMessage(10, payload)
@@ -341,14 +360,75 @@ func (s *Server) handleTerminalWS(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			if _, werr := stdinW.Write(payload); werr != nil {
+				closeReason = "stdin_write: " + werr.Error()
 				return
 			}
 		case 2: // binary keystrokes
 			if _, werr := stdinW.Write(payload); werr != nil {
+				closeReason = "stdin_write: " + werr.Error()
 				return
 			}
 		}
 	}
 	cancel()
 	<-outDone
+}
+
+type terminalExecReq struct {
+	Container string `json:"container"`
+	Command   string `json:"command"`
+	Cwd       string `json:"cwd"`
+}
+
+// handleTerminalExec provides a reliable HTTP command-execution fallback for VM/container shells
+// when interactive WebSocket PTY sessions are unavailable or closed.
+func (s *Server) handleTerminalExec(w http.ResponseWriter, r *http.Request) {
+	var req terminalExecReq
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64*1024)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	containerID := strings.TrimSpace(req.Container)
+	if containerID != "" && !docker.IsValidIDOrName(containerID) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid container id"})
+		return
+	}
+	cmdStr := strings.TrimSpace(req.Command)
+	if cmdStr == "" {
+		writeJSON(w, http.StatusOK, map[string]any{"output": "", "exitCode": 0, "cwd": req.Cwd})
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+	defer cancel()
+
+	var cmd *exec.Cmd
+	if containerID != "" {
+		cmd = exec.CommandContext(ctx, "docker", "exec", containerID, "/bin/sh", "-c", cmdStr)
+	} else {
+		cmd = exec.CommandContext(ctx, "/bin/sh", "-c", cmdStr)
+		if cwd := strings.TrimSpace(req.Cwd); cwd != "" {
+			if info, err := os.Stat(cwd); err == nil && info.IsDir() {
+				cmd.Dir = cwd
+			}
+		}
+	}
+	out, err := cmd.CombinedOutput()
+	exitCode := 0
+	if err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			exitCode = exitErr.ExitCode()
+		} else {
+			exitCode = 1
+			if len(out) == 0 {
+				out = []byte(err.Error())
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"output":   string(out),
+		"exitCode": exitCode,
+		"cwd":      req.Cwd,
+	})
 }
