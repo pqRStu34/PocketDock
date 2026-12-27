@@ -1,0 +1,49 @@
+import hashlib
+import hmac
+import importlib.util
+import sys
+import unittest
+from pathlib import Path
+
+spec = importlib.util.spec_from_file_location("runner", Path(__file__).with_name("runner.py"))
+assert spec and spec.loader
+runner = importlib.util.module_from_spec(spec)
+sys.modules["runner"] = runner
+spec.loader.exec_module(runner)
+
+
+class RunnerTests(unittest.TestCase):
+    def test_verify_webhook_signature(self):
+        secret = "top-secret-key"
+        body = b'{"ref":"refs/heads/main"}'
+        good_sig = "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+        self.assertTrue(runner.verify_webhook_signature(secret, body, good_sig))
+        self.assertFalse(runner.verify_webhook_signature(secret, body, "sha256=deadbeef"))
+        self.assertFalse(runner.verify_webhook_signature(secret, body, ""))
+        self.assertFalse(runner.verify_webhook_signature("", body, good_sig))
+
+    def test_format_release_tag(self):
+        self.assertEqual(runner.format_release_tag("355447dabcd1234", "build-"), "build-355447d")
+        self.assertEqual(runner.format_release_tag("abcdef123", "v1/"), "v1abcdef1")
+
+    def test_parse_watch_repos(self):
+        got = runner.parse_watch_repos("pqRStu34/PocketDock, invalid, foo/bar, pqRStu34/PocketDock")
+        self.assertEqual(got, ["pqRStu34/PocketDock", "foo/bar"])
+
+    def test_redact_masks_token(self):
+        orig = runner.GITHUB_TOKEN
+        try:
+            runner.GITHUB_TOKEN = "ghp_secret123"
+            self.assertEqual(runner.redact("auth ghp_secret123 failed"), "auth *** failed")
+        finally:
+            runner.GITHUB_TOKEN = orig
+
+    def test_render_dashboard_contains_key_sections(self):
+        html_out = runner.render_dashboard()
+        self.assertIn("PocketDock Auto-Release Runner", html_out)
+        self.assertIn("LIVE LOGS", html_out)
+        self.assertIn("border-radius:6px", html_out)
+
+
+if __name__ == "__main__":
+    unittest.main()

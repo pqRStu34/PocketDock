@@ -1,0 +1,13 @@
+{
+  "branch": "main",
+  "prebuild_commands": [
+    "cd guest-agent && go test -race ./... && cd .. && ./scripts/build_agent.sh"
+  ],
+  "gradle_tasks": ["testDebugUnitTest", "assembleDebug"],
+  "artifacts": [
+    "app/build/outputs/apk/debug/app-debug.apk",
+    "guest-agent/dist/pocketdock-agent-arm64",
+    "guest-agent/dist/pocketdock-agent-amd64"
+  ],
+  "tag_prefix": "build-"
+}
