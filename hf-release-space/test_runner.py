@@ -64,6 +64,19 @@ class RunnerTests(unittest.TestCase):
             t.join()
         self.assertEqual(errors, [])
 
+    def test_select_releases_to_prune_out_of_order(self):
+        rels = [
+            {"id": 5, "tag_name": "build-5", "published_at": "2026-12-27T12:08:00Z"},
+            {"id": 4, "tag_name": "build-4", "published_at": "2026-12-27T11:54:00Z"},
+            {"id": 2, "tag_name": "build-2", "published_at": "2026-12-27T11:22:00Z"},
+            {"id": 1, "tag_name": "build-1", "published_at": "2026-12-27T10:46:00Z"},
+            {"id": 3, "tag_name": "build-3", "published_at": "2026-12-27T11:36:00Z"},
+            {"id": 6, "tag_name": "build-6", "published_at": "2026-12-27T12:30:00Z"},
+            {"id": 99, "tag_name": "v1.0.0", "published_at": "2025-01-01T00:00:00Z"},
+        ]
+        pruned = runner.select_releases_to_prune(rels, "build-", keep=5, keep_id=6)
+        self.assertEqual([r["tag_name"] for r in pruned], ["build-1"])
+
 
 if __name__ == "__main__":
     unittest.main()

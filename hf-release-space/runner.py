@@ -349,17 +349,42 @@ def publish_release(full_name: str, sha: str, branch: str, tag_prefix: str, arti
             raise RuntimeError(f"Failed uploading {path.name} ({ucode}): {ures}")
 
     if KEEP_RELEASES > 0:
-        cleanup_old_releases(full_name, tag_prefix, KEEP_RELEASES)
+        cleanup_old_releases(full_name, tag_prefix, KEEP_RELEASES, keep_id=release.get("id"))
 
     return release.get("html_url", f"https://github.com/{full_name}/releases/tag/{tag}")
 
 
-def cleanup_old_releases(full_name: str, tag_prefix: str, keep: int) -> None:
+def select_releases_to_prune(
+    releases: list[dict[str, Any]],
+    tag_prefix: str,
+    keep: int,
+    keep_id: Optional[int] = None,
+) -> list[dict[str, Any]]:
+    """Select older releases to delete, always preserving keep_id and sorting newest-first."""
+    matching = [r for r in releases if str(r.get("tag_name", "")).startswith(tag_prefix)]
+    matching.sort(key=lambda r: str(r.get("published_at") or r.get("created_at") or ""), reverse=True)
+    to_keep_ids: set[Any] = set()
+    if keep_id is not None:
+        to_keep_ids.add(keep_id)
+    for r in matching:
+        if len(to_keep_ids) >= keep:
+            break
+        rid = r.get("id")
+        if rid is not None:
+            to_keep_ids.add(rid)
+    return [r for r in matching if r.get("id") not in to_keep_ids]
+
+
+def cleanup_old_releases(
+    full_name: str,
+    tag_prefix: str,
+    keep: int,
+    keep_id: Optional[int] = None,
+) -> None:
     code, rels, _ = github_request("GET", f"/repos/{full_name}/releases?per_page=30")
     if code != 200 or not isinstance(rels, list):
         return
-    matching = [r for r in rels if str(r.get("tag_name", "")).startswith(tag_prefix)]
-    for old in matching[keep:]:
+    for old in select_releases_to_prune(rels, tag_prefix, keep, keep_id=keep_id):
         rid = old.get("id")
         tag = old.get("tag_name")
         if rid:
