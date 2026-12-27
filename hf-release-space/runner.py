@@ -26,6 +26,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -145,6 +146,7 @@ def repo_has_file(full_name: str, file_path: str) -> bool:
 class RunnerState:
     def __init__(self) -> None:
         self.lock = threading.Lock()
+        self.save_lock = threading.Lock()
         self.logs: collections.deque[str] = collections.deque(maxlen=400)
         self.repos: dict[str, dict[str, Any]] = {}
         self.etags: dict[str, str] = {}
@@ -164,10 +166,27 @@ class RunnerState:
                 pass
 
     def save(self) -> None:
-        WORK_DIR.mkdir(parents=True, exist_ok=True)
-        tmp = STATE_FILE.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"repos": self.repos, "etags": self.etags}, indent=2), "utf-8")
-        tmp.replace(STATE_FILE)
+        with self.save_lock:
+            WORK_DIR.mkdir(parents=True, exist_ok=True)
+            with self.lock:
+                snapshot = json.dumps({"repos": self.repos, "etags": self.etags}, indent=2)
+            tmp_path: Optional[str] = None
+            try:
+                with tempfile.NamedTemporaryFile(
+                    mode="w",
+                    encoding="utf-8",
+                    dir=str(WORK_DIR),
+                    prefix="state.",
+                    suffix=".tmp",
+                    delete=False,
+                ) as tf:
+                    tf.write(snapshot)
+                    tmp_path = tf.name
+                os.replace(tmp_path, STATE_FILE)
+            except Exception:
+                if tmp_path and os.path.exists(tmp_path):
+                    os.unlink(tmp_path)
+                raise
 
     def log(self, msg: str) -> None:
         ts = time.strftime("%H:%M:%S", time.gmtime())
@@ -427,6 +446,8 @@ def builder_worker() -> None:
         try:
             b = branch or STATE.repos.get(full_name, {}).get("branch") or DEFAULT_BRANCH_OVERRIDE or "main"
             build_repo(full_name, b, sha)
+        except Exception as e:
+            STATE.log(f"[ERR] Unhandled worker error for {full_name}: {e}")
         finally:
             with ENQUEUED_LOCK:
                 ENQUEUED.discard(full_name)

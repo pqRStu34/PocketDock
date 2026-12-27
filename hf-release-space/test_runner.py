@@ -44,6 +44,26 @@ class RunnerTests(unittest.TestCase):
         self.assertIn("LIVE LOGS", html_out)
         self.assertIn("border-radius:6px", html_out)
 
+    def test_concurrent_state_save(self):
+        import threading
+        errors = []
+
+        def writer(idx: int):
+            try:
+                for i in range(25):
+                    with runner.STATE.lock:
+                        runner.STATE.repos[f"owner/repo-{idx}"] = {"iter": i}
+                    runner.STATE.save()
+            except Exception as e:
+                errors.append(e)
+
+        threads = [threading.Thread(target=writer, args=(t,)) for t in range(6)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(errors, [])
+
 
 if __name__ == "__main__":
     unittest.main()
