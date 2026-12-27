@@ -76,6 +76,7 @@ fun DashboardScreen(
     onRestartHost: () -> Unit,
     onRefreshDiagnostics: () -> Unit,
     onOpenContainers: () -> Unit,
+    onOpenTerminal: () -> Unit,
     onCopyUrl: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -160,7 +161,7 @@ fun DashboardScreen(
                         when (vmState.phase) {
                             VmPhase.ASSETS_MISSING -> {
                                 Button(
-                                    onClick = { showSetupDialog = true },
+                                    onClick = onOpenTerminal,
                                     colors = ButtonDefaults.buttonColors(containerColor = StartingAmber),
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                     modifier = Modifier
@@ -169,7 +170,14 @@ fun DashboardScreen(
                                 ) {
                                     Icon(Icons.Default.Build, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(6.dp))
-                                    Text("Finish VM Setup", style = MaterialTheme.typography.titleSmall)
+                                    Text("Open Terminal Setup", style = MaterialTheme.typography.titleSmall)
+                                }
+                                OutlinedButton(
+                                    onClick = { showSetupDialog = true },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                    modifier = Modifier.height(38.dp)
+                                ) {
+                                    Text("Info", style = MaterialTheme.typography.titleSmall)
                                 }
                             }
                             VmPhase.STOPPED, VmPhase.ERROR -> {
@@ -426,20 +434,15 @@ fun DashboardScreen(
     if (showSetupDialog) {
         AlertDialog(
             onDismissRequest = { showSetupDialog = false },
-            title = { Text("VM Runtime Assets Missing", style = MaterialTheme.typography.titleMedium) },
+            title = { Text("Install Runtime Dependencies", style = MaterialTheme.typography.titleMedium) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        "This APK was built without the ARM64 QEMU engine and Alpine Linux Docker image, so the VM cannot start yet.",
+                        "PocketDock keeps the APK lean and lets you download or update QEMU & Alpine separately right inside the built-in Terminal (no APK rebuild needed):",
                         style = MaterialTheme.typography.bodySmall
                     )
                     Text(
-                        "On Android 10–16, native executables must be packaged into the APK under jniLibs/arm64-v8a/ before building:",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        "1. ./scripts/build_alpine_base.sh\n   -> app/src/main/assets/vm/\n\n2. ./scripts/fetch_qemu_android.sh <tarball>\n   (or ./scripts/build_qemu_android.sh)\n   -> app/src/main/jniLibs/arm64-v8a/\n\n3. Rebuild & reinstall APK",
+                        "pocketdock status\npocketdock download qemu <url> [sha256]\npocketdock download image <url> [sha256]\npocketdock start",
                         fontFamily = FontFamily.Monospace,
                         fontSize = 10.sp,
                         lineHeight = 14.sp,
@@ -452,8 +455,14 @@ fun DashboardScreen(
                     )
                 }
             },
-            confirmButton = {
+            dismissButton = {
                 TextButton(onClick = { showSetupDialog = false }) { Text("Close") }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showSetupDialog = false
+                    onOpenTerminal()
+                }) { Text("Open Terminal") }
             }
         )
     }

@@ -4,8 +4,10 @@ import dev.pocketdock.data.local.PreferencesStore
 import dev.pocketdock.data.model.BindScope
 import dev.pocketdock.data.model.PortForwardRule
 import dev.pocketdock.data.model.VmConfig
+import dev.pocketdock.engine.LocalTerminalSession
 import dev.pocketdock.engine.PortForwardManager
 import dev.pocketdock.engine.QmpClient
+import dev.pocketdock.engine.TarExtractor
 import dev.pocketdock.engine.VmManager
 import dev.pocketdock.engine.VmPaths
 import dev.pocketdock.templates.ComposePortParser
@@ -20,6 +22,27 @@ class CoreEngineTest {
     @Test
     fun defaultPortRulesAreEmpty() {
         assertTrue(PreferencesStore.defaultPortRules().isEmpty())
+    }
+
+    @Test
+    fun terminalSplitArgsHandlesQuotes() {
+        val parsed = LocalTerminalSession.splitArgs("""pocketdock download file "https://example.com/a b.tar.gz" 'my file.tar.gz'""")
+        assertEquals(
+            listOf("pocketdock", "download", "file", "https://example.com/a b.tar.gz", "my file.tar.gz"),
+            parsed
+        )
+    }
+
+    @Test(expected = SecurityException::class)
+    fun tarExtractorBlocksPathTraversal() {
+        TarExtractor.safeResolve(File("/tmp/pocketdock-test-dest"), "../../etc/passwd")
+    }
+
+    @Test
+    fun tarExtractorAllowsNestedRelativePaths() {
+        val dest = File("/tmp/pocketdock-test-dest")
+        val resolved = TarExtractor.safeResolve(dest, "bin/qemu-system-aarch64")
+        assertTrue(resolved.path.startsWith(dest.canonicalFile.path + File.separator))
     }
 
     @Test

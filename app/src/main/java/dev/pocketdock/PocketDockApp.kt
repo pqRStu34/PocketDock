@@ -8,6 +8,7 @@ import dev.pocketdock.data.local.PreferencesStore
 import dev.pocketdock.data.local.SecretStore
 import dev.pocketdock.data.remote.AgentApiClient
 import dev.pocketdock.engine.AssetExtractor
+import dev.pocketdock.engine.RuntimeManager
 import dev.pocketdock.engine.VmManager
 
 class PocketDockApp : Application() {
@@ -16,6 +17,8 @@ class PocketDockApp : Application() {
     lateinit var preferencesStore: PreferencesStore
         private set
     lateinit var apiClient: AgentApiClient
+        private set
+    lateinit var runtimeManager: RuntimeManager
         private set
     lateinit var assetExtractor: AssetExtractor
         private set
@@ -26,6 +29,7 @@ class PocketDockApp : Application() {
         super.onCreate()
         secretStore = SecretStore(this)
         preferencesStore = PreferencesStore(this)
+        runtimeManager = RuntimeManager(this)
         assetExtractor = AssetExtractor(this)
         apiClient = AgentApiClient(
             baseUrl = "http://127.0.0.1:7080",

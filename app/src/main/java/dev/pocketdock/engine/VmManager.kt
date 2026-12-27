@@ -60,9 +60,9 @@ class VmManager(
         val hasImage = p.imageInstalled || extractor.hasBundledAssets()
         val phase = if (p.qemuInstalled && hasImage) VmPhase.STOPPED else VmPhase.ASSETS_MISSING
         val msg = when {
-            !p.qemuInstalled && !hasImage -> "QEMU binary & Alpine image not bundled yet"
-            !p.qemuInstalled -> "QEMU ARM64 binary missing in jniLibs/arm64-v8a"
-            !hasImage -> "Alpine base image missing in assets/vm"
+            !p.qemuInstalled && !hasImage -> "Download QEMU & Alpine in Terminal"
+            !p.qemuInstalled -> "QEMU missing — download in Terminal"
+            !hasImage -> "Alpine image missing — download in Terminal"
             else -> "Ready to start"
         }
         return VmRuntimeState(
@@ -78,11 +78,24 @@ class VmManager(
         val p = paths
         val hasImage = p.imageInstalled || extractor.hasBundledAssets()
         _state.update {
+            val nextPhase = when {
+                it.phase == VmPhase.ASSETS_MISSING && p.qemuInstalled && hasImage -> VmPhase.STOPPED
+                it.phase == VmPhase.STOPPED && (!p.qemuInstalled || !hasImage) -> VmPhase.ASSETS_MISSING
+                else -> it.phase
+            }
+            val nextMsg = if (nextPhase == VmPhase.STOPPED && it.phase == VmPhase.ASSETS_MISSING) {
+                "Ready to start"
+            } else if (nextPhase == VmPhase.ASSETS_MISSING) {
+                "Download QEMU & Alpine in Terminal"
+            } else {
+                it.message
+            }
             it.copy(
                 qemuInstalled = p.qemuInstalled,
                 imageInstalled = hasImage,
                 wifiIp = NetworkHelper.getCurrentLanIp(context),
-                phase = if (it.phase == VmPhase.ASSETS_MISSING && p.qemuInstalled && hasImage) VmPhase.STOPPED else it.phase
+                phase = nextPhase,
+                message = nextMsg
             )
         }
     }
@@ -134,7 +147,7 @@ class VmManager(
                     phase = VmPhase.ASSETS_MISSING,
                     qemuInstalled = p.qemuInstalled,
                     imageInstalled = hasImage,
-                    message = "Install QEMU binaries & Alpine image (see scripts/)"
+                    message = "Download QEMU & Alpine in Terminal"
                 )
             }
             return
@@ -157,7 +170,7 @@ class VmManager(
             val pb = ProcessBuilder(cmd)
                 .directory(extracted.vmDir)
                 .redirectErrorStream(true)
-            pb.environment()["LD_LIBRARY_PATH"] = extracted.nativeLibDir.absolutePath
+            pb.environment()["LD_LIBRARY_PATH"] = RuntimeManager(context).librarySearchPath()
 
             val proc = pb.start()
             qemuProcess = proc

@@ -26,18 +26,26 @@ data class VmPaths(
  * while keeping persistent user.qcow2 intact across app updates.
  */
 class AssetExtractor(private val context: Context) {
+    private val runtimeManager = RuntimeManager(context)
 
     fun resolvePaths(): VmPaths {
         val vmDir = File(context.filesDir, "vm")
         val nativeDir = File(context.applicationInfo.nativeLibraryDir)
+        val rtVm = runtimeManager.vmRuntimeDir
+
+        val kernel = File(rtVm, "vmlinuz").takeIf { it.exists() } ?: File(vmDir, "vmlinuz")
+        val initramfs = File(rtVm, "initramfs").takeIf { it.exists() } ?: File(vmDir, "initramfs")
+        val baseImage = File(rtVm, "base.qcow2").takeIf { it.exists() } ?: File(vmDir, "base.qcow2")
+        val qemuBinary = runtimeManager.findQemuBinary() ?: File(nativeDir, "libqemu-system-aarch64.so")
+
         return VmPaths(
             vmDir = vmDir,
-            baseImage = File(vmDir, "base.qcow2"),
+            baseImage = baseImage,
             userDisk = File(vmDir, "user.qcow2"),
-            kernel = File(vmDir, "vmlinuz"),
-            initramfs = File(vmDir, "initramfs"),
+            kernel = kernel,
+            initramfs = initramfs,
             qmpSocket = File(vmDir, "qmp.sock"),
-            qemuBinary = File(nativeDir, "libqemu-system-aarch64.so"),
+            qemuBinary = qemuBinary,
             nativeLibDir = nativeDir
         )
     }
@@ -49,36 +57,37 @@ class AssetExtractor(private val context: Context) {
     }
 
     suspend fun ensureExtracted(onProgress: (String) -> Unit = {}): VmPaths = withContext(Dispatchers.IO) {
-        val paths = resolvePaths()
-        paths.vmDir.mkdirs()
+        val vmDir = File(context.filesDir, "vm").apply { mkdirs() }
+        val current = resolvePaths()
 
-        if (!paths.kernel.exists() && assetExists("vm/vmlinuz")) {
+        if (!current.kernel.exists() && assetExists("vm/vmlinuz")) {
             onProgress("Extracting Linux kernel...")
-            copyAsset("vm/vmlinuz", paths.kernel)
+            copyAsset("vm/vmlinuz", File(vmDir, "vmlinuz"))
         }
-        if (!paths.initramfs.exists() && assetExists("vm/initramfs")) {
+        if (!current.initramfs.exists() && assetExists("vm/initramfs")) {
             onProgress("Extracting initramfs...")
-            copyAsset("vm/initramfs", paths.initramfs)
+            copyAsset("vm/initramfs", File(vmDir, "initramfs"))
         }
-        if (!paths.baseImage.exists()) {
+        if (!current.baseImage.exists()) {
             when {
                 // aapt2 may transparently decompress .gz assets and drop the extension.
                 assetExists("vm/base.qcow2") -> {
                     onProgress("Copying Alpine Docker image...")
-                    copyAsset("vm/base.qcow2", paths.baseImage)
+                    copyAsset("vm/base.qcow2", File(vmDir, "base.qcow2"))
                 }
                 assetExists("vm/base.qcow2.gz") -> {
                     onProgress("Decompressing Alpine Docker image...")
-                    gunzipAsset("vm/base.qcow2.gz", paths.baseImage)
+                    gunzipAsset("vm/base.qcow2.gz", File(vmDir, "base.qcow2"))
                 }
             }
         }
-        // Only initialize user.qcow2 once so containers, images & volumes survive updates.
-        if (!paths.userDisk.exists() && paths.baseImage.exists()) {
+        val resolved = resolvePaths()
+        // Only initialize user.qcow2 once so containers, images & volumes survive runtime/base updates.
+        if (!resolved.userDisk.exists() && resolved.baseImage.exists()) {
             onProgress("Initializing persistent disk...")
-            paths.baseImage.copyTo(paths.userDisk, overwrite = false)
+            resolved.baseImage.copyTo(resolved.userDisk, overwrite = false)
         }
-        paths
+        resolved
     }
 
     private fun assetExists(path: String): Boolean {

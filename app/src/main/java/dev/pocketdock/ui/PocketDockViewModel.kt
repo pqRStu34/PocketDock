@@ -17,8 +17,10 @@ import dev.pocketdock.data.model.VmRuntimeState
 import dev.pocketdock.data.model.VolumeSummary
 import dev.pocketdock.data.remote.RunContainerPayload
 import dev.pocketdock.engine.DeviceDiagnosticsProvider
+import dev.pocketdock.engine.LocalTerminalSession
 import dev.pocketdock.service.DockerHostService
 import dev.pocketdock.templates.ComposePortParser
+import dev.pocketdock.ui.screens.TERMINAL_HOST
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -74,8 +76,8 @@ class PocketDockViewModel(application: Application) : AndroidViewModel(applicati
     val containerLogs: StateFlow<List<LogEntry>> = _containerLogs.asStateFlow()
     private var logStreamJob: Job? = null
 
-    private val _terminalTargetContainer = MutableStateFlow<String?>(null)
-    val terminalTargetContainer: StateFlow<String?> = _terminalTargetContainer.asStateFlow()
+    private val _terminalTarget = MutableStateFlow(TERMINAL_HOST)
+    val terminalTarget: StateFlow<String> = _terminalTarget.asStateFlow()
 
     private val _toastMessage = MutableStateFlow<String?>(null)
     val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
@@ -188,8 +190,21 @@ class PocketDockViewModel(application: Application) : AndroidViewModel(applicati
         logStreamJob?.cancel()
     }
 
-    fun setTerminalTarget(containerId: String?) {
-        _terminalTargetContainer.value = containerId
+    fun setTerminalTarget(target: String) {
+        _terminalTarget.value = target
+    }
+
+    fun createLocalTerminalSession(onOutput: (String) -> Unit): LocalTerminalSession {
+        return LocalTerminalSession(
+            context = app,
+            runtimeManager = app.runtimeManager,
+            assetExtractor = app.assetExtractor,
+            onStartHost = { startHost() },
+            onStopHost = { stopHost() },
+            onRestartHost = { restartHost() },
+            onRuntimeChanged = { viewModelScope.launch { refreshDiagnostics() } },
+            onOutput = onOutput
+        )
     }
 
     fun openTerminalSocket(containerId: String?, listener: okhttp3.WebSocketListener) =

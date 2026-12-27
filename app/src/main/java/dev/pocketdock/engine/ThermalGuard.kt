@@ -16,6 +16,10 @@ class ThermalGuard(
     private var listener: PowerManager.OnThermalStatusChangedListener? = null
 
     fun start() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            onStatusChanged("Normal", false)
+            return
+        }
         if (listener != null) return
         val l = PowerManager.OnThermalStatusChangedListener { status ->
             val (label, severe) = describe(status)
@@ -28,6 +32,7 @@ class ThermalGuard(
     }
 
     fun stop() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
         listener?.let {
             powerManager.removeThermalStatusListener(it)
             listener = null

@@ -86,7 +86,7 @@ private fun PocketDockRoot(vm: PocketDockViewModel) {
     val activeLogs by vm.containerLogs.collectAsStateWithLifecycle()
     val serialLogs by vm.serialLogs.collectAsStateWithLifecycle()
     val operation by vm.operation.collectAsStateWithLifecycle()
-    val terminalTarget by vm.terminalTargetContainer.collectAsStateWithLifecycle()
+    val terminalTarget by vm.terminalTarget.collectAsStateWithLifecycle()
     val toast by vm.toastMessage.collectAsStateWithLifecycle()
 
     var currentDest by remember { mutableStateOf(Dest.HOME) }
@@ -171,6 +171,10 @@ private fun PocketDockRoot(vm: PocketDockViewModel) {
                             onRestartHost = vm::restartHost,
                             onRefreshDiagnostics = vm::refreshDiagnostics,
                             onOpenContainers = { currentDest = Dest.CONTAINERS },
+                            onOpenTerminal = {
+                                vm.setTerminalTarget(dev.pocketdock.ui.screens.TERMINAL_HOST)
+                                currentDest = Dest.TERMINAL
+                            },
                             onCopyUrl = { msg ->
                                 uiScope.launch { snackbarHostState.showSnackbar(msg) }
                             }
@@ -204,8 +208,9 @@ private fun PocketDockRoot(vm: PocketDockViewModel) {
                         Dest.TERMINAL -> TerminalScreen(
                             vmRunning = vmRunning,
                             containers = containers,
-                            selectedContainerId = terminalTarget,
-                            onSelectContainer = vm::setTerminalTarget,
+                            selectedTarget = terminalTarget,
+                            onSelectTarget = vm::setTerminalTarget,
+                            createLocalSession = vm::createLocalTerminalSession,
                             openWebSocket = vm::openTerminalSocket
                         )
                     }
