@@ -36,11 +36,9 @@ class LocalTerminalSession(
         if (shellProc?.isAlive == true) return
         runtimeManager.ensureDirs()
         val paths = assetExtractor.resolvePaths()
-        onOutput(
-            "PocketDock Host Shell (runs without VM)\n" +
-                "PREFIX=${runtimeManager.runtimeDir.absolutePath}\n" +
-                "Type `pocketdock help` to download/update QEMU & Alpine dependencies.\n"
-        )
+        onOutput("== PocketDock Host Shell ==\n")
+        onOutput("  MODE       Android host (works without VM)\n")
+        onOutput("  HELP       pocketdock help\n\n")
         runCatching {
             val pb = ProcessBuilder("/system/bin/sh")
                 .directory(runtimeManager.homeDir)
@@ -72,19 +70,18 @@ class LocalTerminalSession(
                 }
             }
             if (!paths.qemuInstalled || !paths.imageInstalled) {
-                onOutput("\n" + runtimeManager.statusReport(paths) + "\n\n$ ")
-            } else {
-                onOutput("\n$ ")
+                onOutput(runtimeManager.statusReport(paths) + "\n\n")
             }
+            onOutput("@@PROMPT:HOST:~\n")
         }.onFailure { e ->
-            onOutput("Failed to launch /system/bin/sh: ${e.message}\n")
+            onOutput("ERROR: Failed to launch /system/bin/sh: ${e.message}\n")
         }
     }
 
     fun executeLine(rawLine: String) {
         val line = rawLine.trim()
         if (line.isEmpty()) {
-            onOutput("$ ")
+            onOutput("@@PROMPT:HOST:~\n")
             return
         }
         onOutput("$ $line\n")
@@ -99,9 +96,9 @@ class LocalTerminalSession(
                     w.write(line)
                     w.write("\n")
                     w.flush()
-                } ?: onOutput("Shell not running. Tap reconnect.\n")
+                } ?: onOutput("ERROR: Shell not running. Tap reconnect.\n")
             }.onFailure { e ->
-                onOutput("Shell write error: ${e.message}\n")
+                onOutput("ERROR: Shell write failed: ${e.message}\n")
             }
         }
     }
@@ -247,19 +244,19 @@ class LocalTerminalSession(
 
     companion object {
         val HELP_TEXT = """
-            Built-in PocketDock dependency manager (no APK rebuild needed):
-              pocketdock status                         Show installed runtime & paths
-              pocketdock download qemu <url> [sha256]   Download & extract QEMU ARM64 bundle
-              pocketdock download image <url> [sha256]  Download & extract Alpine VM bundle
-              pocketdock download file <url> <name>     Download any file into ${'$'}HOME
-              pocketdock extract <archive> [dest]       Extract .tar.gz / .tgz / .tar / .gz
-              pocketdock verify <file> <sha256>         Verify SHA-256 checksum
-              pocketdock update-check <manifest-url>    Compare remote manifest vs local
-              pocketdock clean                          Delete cached downloads (keeps user.qcow2)
-              pocketdock start | stop | restart         Control the VM host engine
-
-            Tip: All standard Android shell commands (ls, df -h, uname -a, chmod, etc.)
-            and binaries inside ${'$'}PREFIX/bin also run directly here.
+            == Commands ==
+              status                  Show runtime & disk paths
+              download image <url>    Download Alpine VM image
+              download file <url>     Save file into ${'$'}HOME
+              extract <archive>       Unpack tar.gz / tgz / gz
+              verify <file> <sha>     Check SHA-256 checksum
+              update-check <url>      Compare remote manifest
+              clean                   Remove cached archives
+              start | stop | restart  Control VM host engine
+              clear                   Clear terminal output
+            == Notes ==
+              QEMU                    Bundle in jniLibs/arm64-v8a
+              SHELL                   All /system/bin/sh cmds work
         """.trimIndent()
 
         fun splitArgs(input: String): List<String> {

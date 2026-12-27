@@ -45,10 +45,12 @@ class PocketDockApp : Application() {
         val hostChannel = NotificationChannel(
             CHANNEL_HOST,
             getString(R.string.notif_channel_host_name),
-            NotificationManager.IMPORTANCE_LOW
+            NotificationManager.IMPORTANCE_MIN
         ).apply {
             description = getString(R.string.notif_channel_host_desc)
             setShowBadge(false)
+            enableVibration(false)
+            setSound(null, null)
         }
         val alertsChannel = NotificationChannel(
             CHANNEL_ALERTS,

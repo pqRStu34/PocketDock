@@ -8,12 +8,14 @@ import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.ViewInAr
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -109,41 +111,56 @@ private fun PocketDockRoot(vm: PocketDockViewModel) {
     ) {
         Scaffold(
             topBar = {
-                TopAppBar(
-                    expandedHeight = 48.dp,
-                    title = {
-                        Text(
-                            text = if (showSettings) "Settings" else "PocketDock · ${currentDest.label}",
-                            style = MaterialTheme.typography.titleMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    },
-                    actions = {
-                        IconButton(onClick = { showSettings = !showSettings }) {
-                            Icon(Icons.Default.Settings, contentDescription = "Settings")
+                androidx.compose.foundation.layout.Column {
+                    TopAppBar(
+                        expandedHeight = 48.dp,
+                        navigationIcon = {
+                            if (showSettings) {
+                                IconButton(onClick = { showSettings = false }) {
+                                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                                }
+                            }
+                        },
+                        title = {
+                            Text(
+                                text = if (showSettings) "Settings" else "PocketDock · ${currentDest.label}",
+                                style = MaterialTheme.typography.titleMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        actions = {
+                            if (!showSettings) {
+                                IconButton(onClick = { showSettings = true }) {
+                                    Icon(Icons.Default.Settings, contentDescription = "Settings")
+                                }
+                            }
                         }
-                    }
-                )
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                }
             },
             bottomBar = {
                 if (!showSettings) {
-                    NavigationBar(tonalElevation = 0.dp) {
-                        Dest.entries.forEach { dest ->
-                            NavigationBarItem(
-                                selected = currentDest == dest,
-                                onClick = { currentDest = dest },
-                                icon = { Icon(dest.icon, contentDescription = dest.label) },
-                                label = {
-                                    Text(
-                                        text = dest.label,
-                                        fontSize = 11.sp,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            )
+                    androidx.compose.foundation.layout.Column {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        NavigationBar(tonalElevation = 0.dp) {
+                            Dest.entries.forEach { dest ->
+                                NavigationBarItem(
+                                    selected = currentDest == dest,
+                                    onClick = { currentDest = dest },
+                                    icon = { Icon(dest.icon, contentDescription = dest.label) },
+                                    label = {
+                                        Text(
+                                            text = dest.label,
+                                            fontSize = 11.sp,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                )
+                            }
                         }
                     }
                 }
@@ -158,7 +175,8 @@ private fun PocketDockRoot(vm: PocketDockViewModel) {
                         deviceRamMb = diagnostics.totalRamMb,
                         serialLogs = serialLogs,
                         onSaveConfig = vm::saveVmConfig,
-                        onClearSerialLogs = vm::clearSerialLogs
+                        onClearSerialLogs = vm::clearSerialLogs,
+                        onShowMessage = { msg -> uiScope.launch { snackbarHostState.showSnackbar(msg) } }
                     )
                 } else {
                     when (currentDest) {
@@ -175,7 +193,7 @@ private fun PocketDockRoot(vm: PocketDockViewModel) {
                                 vm.setTerminalTarget(dev.pocketdock.ui.screens.TERMINAL_HOST)
                                 currentDest = Dest.TERMINAL
                             },
-                            onCopyUrl = { msg ->
+                            onShowMessage = { msg ->
                                 uiScope.launch { snackbarHostState.showSnackbar(msg) }
                             }
                         )

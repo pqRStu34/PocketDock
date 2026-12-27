@@ -1,10 +1,12 @@
 package dev.pocketdock.ui.components
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -16,9 +18,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -39,6 +42,39 @@ import androidx.compose.ui.unit.sp
 import dev.pocketdock.ui.theme.ErrorRed
 import dev.pocketdock.ui.theme.LanOrange
 import dev.pocketdock.ui.theme.RunningGreen
+import dev.pocketdock.ui.theme.TermBg
+import dev.pocketdock.ui.theme.TermText
+
+val SharpCardShape = RoundedCornerShape(6.dp)
+val SharpBadgeShape = RoundedCornerShape(4.dp)
+
+@Composable
+fun SectionCard(
+    modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    val colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    if (onClick != null) {
+        Card(
+            onClick = onClick,
+            modifier = modifier,
+            shape = SharpCardShape,
+            border = border,
+            colors = colors,
+            content = content
+        )
+    } else {
+        Card(
+            modifier = modifier,
+            shape = SharpCardShape,
+            border = border,
+            colors = colors,
+            content = content
+        )
+    }
+}
 
 @Composable
 fun StatusPill(
@@ -48,19 +84,19 @@ fun StatusPill(
     modifier: Modifier = Modifier
 ) {
     Surface(
-        modifier = modifier.border(1.dp, color.copy(alpha = 0.35f), RoundedCornerShape(999.dp)),
-        shape = RoundedCornerShape(999.dp),
+        modifier = modifier.border(1.dp, color.copy(alpha = 0.4f), SharpBadgeShape),
+        shape = SharpBadgeShape,
         color = color.copy(alpha = 0.14f)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (showDot) {
                 Box(
                     modifier = Modifier
                         .size(5.dp)
-                        .clip(CircleShape)
+                        .clip(RoundedCornerShape(1.dp))
                         .background(color)
                 )
                 Spacer(Modifier.width(5.dp))
@@ -112,7 +148,7 @@ fun MetricMeter(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(5.dp)
-                .clip(RoundedCornerShape(3.dp)),
+                .clip(RoundedCornerShape(2.dp)),
             color = color,
             trackColor = MaterialTheme.colorScheme.surfaceVariant
         )
@@ -124,9 +160,9 @@ fun DiagnosticsRow(label: String, value: String, valueColor: Color = MaterialThe
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 4.dp),
+            .padding(vertical = 5.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalAlignment = Alignment.Top
+        verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
             text = label,
@@ -134,7 +170,7 @@ fun DiagnosticsRow(label: String, value: String, valueColor: Color = MaterialThe
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(0.44f)
+            modifier = Modifier.weight(0.42f)
         )
         Text(
             text = value,
@@ -143,7 +179,7 @@ fun DiagnosticsRow(label: String, value: String, valueColor: Color = MaterialThe
             textAlign = TextAlign.End,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(0.56f)
+            modifier = Modifier.weight(0.58f)
         )
     }
 }
@@ -153,7 +189,7 @@ fun SectionHeader(title: String, trailing: @Composable (() -> Unit)? = null) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 4.dp, bottom = 2.dp),
+            .padding(top = 6.dp, bottom = 3.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -161,7 +197,8 @@ fun SectionHeader(title: String, trailing: @Composable (() -> Unit)? = null) {
             text = title.uppercase(),
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            letterSpacing = 0.7.sp
+            fontWeight = FontWeight.SemiBold,
+            letterSpacing = 0.8.sp
         )
         trailing?.invoke()
     }
@@ -183,12 +220,13 @@ fun OperationLogDialog(
 
     AlertDialog(
         onDismissRequest = { if (!running) onDismiss() },
+        shape = SharpCardShape,
         title = {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text(title, style = MaterialTheme.typography.titleMedium)
+                Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f, fill = false))
                 StatusPill(
                     label = if (running) "Running" else "Done",
                     color = if (running) MaterialTheme.colorScheme.primary else RunningGreen
@@ -200,14 +238,15 @@ fun OperationLogDialog(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 160.dp, max = 340.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(Color(0xFF060A10))
+                    .clip(SharpBadgeShape)
+                    .background(TermBg)
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, SharpBadgeShape)
                     .padding(10.dp)
             ) {
                 if (lines.isEmpty()) {
                     Text(
                         "Waiting for output...",
-                        color = Color(0xFF64748B),
+                        color = Color(0xFF8B949E),
                         fontFamily = FontFamily.Monospace,
                         fontSize = 11.sp
                     )
@@ -217,7 +256,7 @@ fun OperationLogDialog(
                             val lineColor = when {
                                 line.startsWith("ERROR") -> ErrorRed
                                 line.contains("completed", ignoreCase = true) -> RunningGreen
-                                else -> Color(0xFFD5E1EE)
+                                else -> TermText
                             }
                             Text(
                                 text = line,
@@ -232,7 +271,7 @@ fun OperationLogDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss, enabled = !running) {
+            TextButton(onClick = onDismiss, enabled = !running, shape = SharpBadgeShape) {
                 Text("Close")
             }
         }
@@ -247,21 +286,21 @@ fun LanWarningDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
+        shape = SharpCardShape,
         title = { Text("Expose port :$hostPort on LAN?") },
         text = {
             Text(
-                "Binding to 0.0.0.0 allows any device on your Wi-Fi network to reach this service. " +
-                    "Only enable LAN access for trusted networks, or use Caddy / Cloudflare Tunnel / Tailscale for authenticated remote access.",
+                "Binding to 0.0.0.0 lets any device on your Wi-Fi reach this service. Use only on trusted networks.",
                 style = MaterialTheme.typography.bodyMedium
             )
         },
         confirmButton = {
-            TextButton(onClick = onConfirm) {
+            TextButton(onClick = onConfirm, shape = SharpBadgeShape) {
                 Text("Expose on LAN", color = LanOrange)
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(onClick = onDismiss, shape = SharpBadgeShape) {
                 Text("Keep Localhost")
             }
         }

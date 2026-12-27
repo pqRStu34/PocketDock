@@ -1,6 +1,8 @@
 package dev.pocketdock.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,13 +14,16 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
@@ -33,13 +38,22 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.pocketdock.data.model.ThemePalette
 import dev.pocketdock.data.model.VmConfig
 import dev.pocketdock.data.model.WakePolicy
+import dev.pocketdock.service.PocketDockTileService
+import dev.pocketdock.ui.components.SectionCard
 import dev.pocketdock.ui.components.SectionHeader
+import dev.pocketdock.ui.components.SharpBadgeShape
+import dev.pocketdock.ui.components.SharpCardShape
+import dev.pocketdock.ui.theme.TermBg
+import dev.pocketdock.ui.theme.TermText
+import dev.pocketdock.ui.theme.paletteSwatch
 import kotlin.math.roundToInt
 
 @Composable
@@ -48,33 +62,40 @@ fun SettingsScreen(
     deviceRamMb: Long,
     serialLogs: List<String>,
     onSaveConfig: (VmConfig) -> Unit,
-    onClearSerialLogs: () -> Unit
+    onClearSerialLogs: () -> Unit,
+    onShowMessage: (String) -> Unit
 ) {
+    val context = LocalContext.current
     val maxVmRam = ((deviceRamMb * 0.6).roundToInt()).coerceIn(1024, 6144)
     var showSerialLogs by remember { mutableStateOf(false) }
     var showLicenses by remember { mutableStateOf(false) }
+    var oemExpanded by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         item {
             SectionHeader("VM Resources")
-            Card(
-                shape = RoundedCornerShape(12.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-            ) {
+            SectionCard {
                 Column(modifier = Modifier.padding(12.dp)) {
-                    Text("vCPU Cores: ${config.vcpus}", style = MaterialTheme.typography.titleSmall)
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("vCPU Cores", style = MaterialTheme.typography.titleSmall)
+                        Text("${config.vcpus}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                    }
                     Slider(
                         value = config.vcpus.toFloat(),
                         onValueChange = { onSaveConfig(config.copy(vcpus = it.roundToInt())) },
                         valueRange = 1f..4f,
                         steps = 2
                     )
-                    Spacer(Modifier.height(4.dp))
-                    Text("Guest RAM: ${config.ramMb} MB (safe max ${maxVmRam} MB)", style = MaterialTheme.typography.titleSmall)
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Spacer(Modifier.height(8.dp))
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Guest RAM", style = MaterialTheme.typography.titleSmall)
+                        Text("${config.ramMb} MB / ${maxVmRam} MB max", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                    }
                     Slider(
                         value = config.ramMb.toFloat().coerceIn(512f, maxVmRam.toFloat()),
                         onValueChange = {
@@ -83,100 +104,150 @@ fun SettingsScreen(
                         },
                         valueRange = 512f..maxVmRam.toFloat()
                     )
-                    Text(
-                        "Allocate enough RAM for the Docker stacks you plan to run.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                }
+            }
+        }
+
+        item {
+            SectionHeader("Background & Quick Settings")
+            SectionCard {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    // Quick Settings Tile action (Android 13+)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text("Quick Settings Tile", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                "Toggle PocketDock next to Wi-Fi & Bluetooth.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        TextButton(
+                            onClick = { PocketDockTileService.requestPinTile(context, onShowMessage) },
+                            shape = SharpBadgeShape,
+                            modifier = Modifier.border(1.dp, MaterialTheme.colorScheme.outlineVariant, SharpBadgeShape)
+                        ) {
+                            Text("Add Tile", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                    Text("WakeLock & WifiLock", style = MaterialTheme.typography.titleSmall)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf(
+                            WakePolicy.ALWAYS to "Always",
+                            WakePolicy.CHARGING_ONLY to "Charging",
+                            WakePolicy.OFF to "Off"
+                        ).forEach { (policy, label) ->
+                            val selected = config.wakePolicy == policy
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(34.dp)
+                                    .clip(SharpBadgeShape)
+                                    .background(
+                                        if (selected) MaterialTheme.colorScheme.primaryContainer
+                                        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                                    )
+                                    .border(
+                                        1.dp,
+                                        if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                                        SharpBadgeShape
+                                    )
+                                    .clickable { onSaveConfig(config.copy(wakePolicy = policy)) }
+                            ) {
+                                Text(
+                                    label,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                    SettingsToggleRow(
+                        title = "Auto-start on Boot",
+                        subtitle = "Starts silently when allowed, or shows a 1-tap prompt on Android 15+.",
+                        checked = config.autoStartOnBoot,
+                        onCheckedChange = { onSaveConfig(config.copy(autoStartOnBoot = it)) }
                     )
                 }
             }
         }
 
         item {
-            SectionHeader("Background Hosting")
-            Card(
-                shape = RoundedCornerShape(14.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-            ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("WakeLock & WifiLock Policy", style = MaterialTheme.typography.titleSmall)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        WakePolicy.entries.forEach { policy ->
-                            FilterChip(
-                                selected = config.wakePolicy == policy,
-                                onClick = { onSaveConfig(config.copy(wakePolicy = policy)) },
-                                label = {
-                                    Text(
-                                        when (policy) {
-                                            WakePolicy.ALWAYS -> "Always"
-                                            WakePolicy.CHARGING_ONLY -> "Charging"
-                                            WakePolicy.OFF -> "Off"
-                                        }
-                                    )
-                                }
-                            )
-                        }
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Auto-start on Boot", style = MaterialTheme.typography.titleSmall)
-                            Text(
-                                "On Android 15+, posts a 1-tap resume notification if OS blocks silent FGS boot.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Switch(
-                            checked = config.autoStartOnBoot,
-                            onCheckedChange = { onSaveConfig(config.copy(autoStartOnBoot = it)) }
-                        )
-                    }
-                }
-            }
-        }
-
-        // Droidspaces-inspired Appearance section
-        item {
             SectionHeader("Appearance")
-            Card(
-                shape = RoundedCornerShape(14.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-            ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("AMOLED Pure Black", style = MaterialTheme.typography.titleSmall)
-                        Switch(
-                            checked = config.amoledDark,
-                            onCheckedChange = { onSaveConfig(config.copy(amoledDark = it)) }
-                        )
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("Dynamic Material You Color", style = MaterialTheme.typography.titleSmall)
-                        Switch(
-                            checked = config.dynamicColor,
-                            onCheckedChange = { onSaveConfig(config.copy(dynamicColor = it)) }
-                        )
-                    }
+            SectionCard {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SettingsToggleRow(
+                        title = "AMOLED Pure Black",
+                        subtitle = null,
+                        checked = config.amoledDark,
+                        onCheckedChange = { onSaveConfig(config.copy(amoledDark = it)) }
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    SettingsToggleRow(
+                        title = "Dynamic Color (Wallpaper)",
+                        subtitle = "Off keeps crisp dark slate + border contrast.",
+                        checked = config.dynamicColor,
+                        onCheckedChange = { onSaveConfig(config.copy(dynamicColor = it)) }
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     Text("Accent Palette", style = MaterialTheme.typography.titleSmall)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    // Equal-width single-line buttons so "Violet" never wraps vertically!
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                         ThemePalette.entries.forEach { pal ->
-                            FilterChip(
-                                selected = config.palette == pal,
-                                onClick = { onSaveConfig(config.copy(palette = pal, dynamicColor = false)) },
-                                label = { Text(pal.name.lowercase().replaceFirstChar(Char::uppercase)) }
-                            )
+                            val selected = !config.dynamicColor && config.palette == pal
+                            val swatch = paletteSwatch(pal)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(34.dp)
+                                    .clip(SharpBadgeShape)
+                                    .background(if (selected) swatch.copy(alpha = 0.16f) else Color.Transparent)
+                                    .border(
+                                        1.dp,
+                                        if (selected) swatch else MaterialTheme.colorScheme.outlineVariant,
+                                        SharpBadgeShape
+                                    )
+                                    .clickable { onSaveConfig(config.copy(palette = pal, dynamicColor = false)) }
+                                    .padding(horizontal = 4.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(SharpBadgeShape)
+                                        .background(swatch)
+                                )
+                                Spacer(Modifier.width(5.dp))
+                                Text(
+                                    text = pal.name.lowercase().replaceFirstChar(Char::uppercase),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (selected) swatch else MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
                 }
@@ -184,33 +255,59 @@ fun SettingsScreen(
         }
 
         item {
-            SectionHeader("OEM Battery Saver Guide")
-            Card(
-                shape = RoundedCornerShape(14.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-            ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("Keep PocketDock running 24/7 on aggressive OEMs:", style = MaterialTheme.typography.titleSmall)
-                    Text("• Samsung: Battery → Background usage limits → Never sleeping apps", style = MaterialTheme.typography.bodySmall)
-                    Text("• Xiaomi / HyperOS: App info → Battery saver → No restrictions + Autostart", style = MaterialTheme.typography.bodySmall)
-                    Text("• OnePlus / Oppo: Battery → Allow background activity + Lock in Recents", style = MaterialTheme.typography.bodySmall)
-                    Text("• Pixel: App info → Battery → Unrestricted", style = MaterialTheme.typography.bodySmall)
-                }
-            }
-        }
-
-        item {
-            SectionHeader("Diagnostics & Legal")
-            Card(
-                shape = RoundedCornerShape(14.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-            ) {
-                Column(modifier = Modifier.padding(8.dp)) {
-                    TextButton(onClick = { showSerialLogs = true }, modifier = Modifier.fillMaxWidth()) {
-                        Text("View QEMU Serial Boot Logs (${serialLogs.size})")
+            SectionHeader("System")
+            SectionCard {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { oemExpanded = !oemExpanded }
+                            .padding(horizontal = 12.dp, vertical = 11.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("OEM Battery Saver Tips", style = MaterialTheme.typography.titleSmall)
+                        Icon(
+                            if (oemExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
-                    TextButton(onClick = { showLicenses = true }, modifier = Modifier.fillMaxWidth()) {
-                        Text("Open Source Licenses & GPLv2 Notice")
+                    if (oemExpanded) {
+                        Column(
+                            modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Text("Samsung: Battery → Never sleeping apps", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("Xiaomi: Battery saver → No restrictions + Autostart", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("OnePlus/Oppo: Allow background activity + Lock", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("Pixel: App info → Battery → Unrestricted", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showSerialLogs = true }
+                            .padding(horizontal = 12.dp, vertical = 11.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("QEMU Serial Boot Logs", style = MaterialTheme.typography.titleSmall)
+                        Text("${serialLogs.size}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showLicenses = true }
+                            .padding(horizontal = 12.dp, vertical = 11.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Open Source Licenses", style = MaterialTheme.typography.titleSmall)
+                        Text("GPLv2 / Apache", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
@@ -220,54 +317,77 @@ fun SettingsScreen(
     if (showSerialLogs) {
         AlertDialog(
             onDismissRequest = { showSerialLogs = false },
-            title = { Text("QEMU Serial Logs") },
+            shape = SharpCardShape,
+            title = { Text("QEMU Serial Logs", style = MaterialTheme.typography.titleMedium) },
             text = {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 180.dp, max = 360.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Color(0xFF060A10))
+                        .clip(SharpBadgeShape)
+                        .background(TermBg)
+                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, SharpBadgeShape)
                         .padding(10.dp)
                 ) {
                     if (serialLogs.isEmpty()) {
-                        Text("No boot logs recorded yet.", color = Color(0xFF64748B), fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                        Text("No boot logs recorded yet.", color = Color(0xFF8B949E), fontFamily = FontFamily.Monospace, fontSize = 11.sp)
                     } else {
                         LazyColumn {
                             items(serialLogs) { line ->
-                                Text(line, color = Color(0xFFD5E1EE), fontFamily = FontFamily.Monospace, fontSize = 10.sp)
+                                Text(line, color = TermText, fontFamily = FontFamily.Monospace, fontSize = 10.sp)
                             }
                         }
                     }
                 }
             },
-            dismissButton = {
-                TextButton(onClick = onClearSerialLogs) { Text("Clear") }
-            },
-            confirmButton = {
-                TextButton(onClick = { showSerialLogs = false }) { Text("Close") }
-            }
+            dismissButton = { TextButton(onClick = onClearSerialLogs, shape = SharpBadgeShape) { Text("Clear") } },
+            confirmButton = { TextButton(onClick = { showSerialLogs = false }, shape = SharpBadgeShape) { Text("Close") } }
         )
     }
 
     if (showLicenses) {
         AlertDialog(
             onDismissRequest = { showLicenses = false },
-            title = { Text("Open Source Licenses") },
+            shape = SharpCardShape,
+            title = { Text("Open Source Licenses", style = MaterialTheme.typography.titleMedium) },
             text = {
                 Text(
-                    "PocketDock executes QEMU (qemu-system-aarch64) as a separate OS process.\n\n" +
-                        "• QEMU — GNU General Public License v2.0 (see scripts/build_qemu_android.sh for source build instructions).\n" +
-                        "• Alpine Linux & Linux Kernel — GPLv2 / ISC / MIT.\n" +
-                        "• Docker Engine / Compose — Apache License 2.0.\n" +
-                        "• UI inspired by ravindu644/Droidspaces-OSS (GPLv3).\n" +
-                        "• OkHttp, Kotlinx Serialization, Jetpack Compose — Apache License 2.0.",
+                    "PocketDock runs QEMU (GPLv2) as a separate OS process.\n\n" +
+                        "• QEMU — GPLv2 (scripts/build_qemu_android.sh)\n" +
+                        "• Alpine Linux & Linux Kernel — GPLv2 / ISC / MIT\n" +
+                        "• Docker Engine / Compose — Apache 2.0\n" +
+                        "• UI inspired by Droidspaces-OSS (GPLv3)\n" +
+                        "• OkHttp, Kotlinx, Compose — Apache 2.0",
                     style = MaterialTheme.typography.bodySmall
                 )
             },
-            confirmButton = {
-                TextButton(onClick = { showLicenses = false }) { Text("Close") }
-            }
+            confirmButton = { TextButton(onClick = { showLicenses = false }, shape = SharpBadgeShape) { Text("Close") } }
         )
+    }
+}
+
+@Composable
+private fun SettingsToggleRow(
+    title: String,
+    subtitle: String?,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+            Text(title, style = MaterialTheme.typography.titleSmall)
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }

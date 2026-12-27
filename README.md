@@ -1,32 +1,29 @@
 # PocketDock
 
-A lean, non-rooted, sideloadable Android application (Kotlin + Jetpack Compose + Material 3) for hosting **Docker and Docker Compose** services persistently in the background on ARM64 Android devices.
+A lean, non-rooted Android application (Kotlin + Jetpack Compose + Material 3) for hosting **Docker and Docker Compose** services persistently in the background on **Android 13+ (API 33+)** ARM64 devices.
 
-## Independent Runtime Model (Termux-style `targetSdk = 28`)
+## Highlights
 
-Like [termux/termux-app](https://github.com/termux/termux-app), PocketDock targets API 28 (sideload-only; still installable on Android 10–16, whose install floor is API 24) so dependencies **do not have to be compiled into the APK** and can be downloaded, verified, extracted, and updated independently inside `filesDir/runtime/`:
+- **Android 13+ (`minSdk = 33`, `targetSdk = 35`):** Clean modern targeting (avoids Google Play Protect's `targetSdk <= 28` warning) and supports Android 13's 1-tap **Quick Settings Tile** (`PocketDockTileService`) next to Wi-Fi / Bluetooth.
+- **Minimal silent service notification:** Primary toggle lives in the Quick Settings shade; the required foreground-service notification uses `IMPORTANCE_MIN` / silent mode.
+- **Sharp slightly-curved-square UI:** `4.dp` / `6.dp` / `8.dp` corners across all cards, badges, buttons, and keycaps, crisp `1.dp` hairline borders, `dynamicColor = false` default, and 4 accent palettes (plus AMOLED Pure Black).
+- **Git Bash-style color-coded Terminal:** Real ANSI SGR color parser, `pocketdock@android HOST ~` prompt, aligned key-value `status` and `help` output, command history (`↑`/`↓`), and always usable even when the VM host is stopped (`Host Shell`).
+- **Dynamic QMP Port Forwarding:** Exposes container ports on `127.0.0.1` or `0.0.0.0` (with confirmation dialog) live without restarting the VM.
 
-- **Terminal works even when the VM host is stopped.** Open the **Terminal** tab → **Host Shell** runs `/system/bin/sh` with `PREFIX=$filesDir/runtime`, `PATH`, and `LD_LIBRARY_PATH`, plus built-in `pocketdock` commands:
-  ```text
-  pocketdock status                         # Show installed runtime & paths
-  pocketdock download qemu <url> [sha256]   # Download & extract QEMU ARM64 bundle
-  pocketdock download image <url> [sha256]  # Download & extract Alpine VM bundle
-  pocketdock download file <url> <name>     # Download any file into $HOME
-  pocketdock extract <archive> [dest]       # Extract .tar.gz / .tgz / .tar / .gz
-  pocketdock verify <file> <sha256>         # Verify SHA-256 checksum
-  pocketdock update-check <manifest-url>    # Compare remote manifest vs local
-  pocketdock clean                          # Free cached archives (keeps user.qcow2)
-  pocketdock start | stop | restart         # Control the VM host engine
-  ```
-- Updating QEMU or the Alpine base image **preserves `filesDir/vm/user.qcow2`** (your pulled images, containers, and volumes stay intact).
-- Optional build-time bundling under `app/src/main/jniLibs/arm64-v8a/` and `app/src/main/assets/vm/` is still supported as a fallback.
+## Runtime Setup
 
-## Architecture
+Under Android 10–16 SELinux (`targetSdk = 35`), QEMU's executable binary must be packaged in `app/src/main/jniLibs/arm64-v8a/` at build time, while the Alpine VM image (`vmlinuz`, `initramfs`, `base.qcow2`) can be downloaded or updated independently right inside the built-in **Terminal**:
 
-- **Android App (4 tabs: `Home`, `Containers`, `Stacks`, `Terminal` + `Settings`):** Compact Material 3 dark/AMOLED UI with device diagnostics, persistent `DockerHostService` (`specialUse`), WakeLock/WifiLock policies, thermal guard, and live operation logs.
-- **Guest Control Agent (`guest-agent/`):** Zero-dependency Go 1.24 static binary (`6.2 MB` ARM64) communicating over `127.0.0.1:7080` with a per-install Bearer token injected via `/proc/cmdline`.
-- **Dynamic Port Forwarding:** QEMU Machine Protocol (`QmpClient`) adds/removes `127.0.0.1` or `0.0.0.0` (with warning confirmation) port rules live without restarting the VM.
-- **Arbitrary Docker & Compose:** Pull/run any ARM64 container image or import/edit any `docker-compose.yml` + `.env` stack.
+```text
+pocketdock status                  # Show runtime & disk paths
+pocketdock download image <url>    # Download Alpine VM image (preserves user.qcow2)
+pocketdock download file <url>     # Save file into $HOME
+pocketdock extract <archive>       # Unpack tar.gz / tgz / gz
+pocketdock verify <file> <sha>     # Check SHA-256 checksum
+pocketdock update-check <url>      # Compare remote manifest
+pocketdock clean                   # Remove cached archives
+pocketdock start | stop | restart  # Control VM host engine
+```
 
 ## Build & Test
 

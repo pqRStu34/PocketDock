@@ -29,7 +29,7 @@ class PreferencesStore(private val context: Context) {
             }.getOrDefault(WakePolicy.ALWAYS),
             autoStartOnBoot = prefs[KEY_AUTO_BOOT] ?: false,
             amoledDark = prefs[KEY_AMOLED] ?: false,
-            dynamicColor = prefs[KEY_DYNAMIC_COLOR] ?: true,
+            dynamicColor = prefs[KEY_DYNAMIC_COLOR] ?: false,
             palette = runCatching {
                 ThemePalette.valueOf(prefs[KEY_PALETTE] ?: ThemePalette.OCEAN.name)
             }.getOrDefault(ThemePalette.OCEAN)
@@ -83,7 +83,7 @@ class PreferencesStore(private val context: Context) {
         private val KEY_WAKE_POLICY = stringPreferencesKey("wake_policy")
         private val KEY_AUTO_BOOT = booleanPreferencesKey("auto_start_boot")
         private val KEY_AMOLED = booleanPreferencesKey("amoled_dark")
-        private val KEY_DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color")
+        private val KEY_DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color_v2")
         private val KEY_PALETTE = stringPreferencesKey("theme_palette")
         private val KEY_PORT_RULES = stringPreferencesKey("user_port_rules_json")
         private val KEY_STACK_PRIORITIES = stringPreferencesKey("stack_priorities_json")

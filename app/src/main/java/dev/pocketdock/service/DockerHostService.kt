@@ -187,12 +187,15 @@ class DockerHostService : Service() {
         }
 
         return NotificationCompat.Builder(this, PocketDockApp.CHANNEL_HOST)
-            .setSmallIcon(android.R.drawable.stat_notify_sync)
+            .setSmallIcon(R.drawable.ic_qs_pocketdock)
             .setContentTitle(title)
             .setContentText(text)
             .setContentIntent(openIntent)
             .setOngoing(state.phase != VmPhase.STOPPED)
             .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setPriority(NotificationCompat.PRIORITY_MIN)
+            .setVisibility(NotificationCompat.VISIBILITY_SECRET)
             .addAction(0, "Restart", restartIntent)
             .addAction(0, "Stop", stopIntent)
             .build()

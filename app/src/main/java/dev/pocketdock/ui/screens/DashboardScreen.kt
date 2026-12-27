@@ -3,10 +3,10 @@ package dev.pocketdock.ui.screens
 import android.Manifest
 import android.content.Intent
 import android.net.Uri
-import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.PlayArrow
@@ -29,8 +28,7 @@ import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -55,9 +53,13 @@ import dev.pocketdock.data.model.DeviceDiagnostics
 import dev.pocketdock.data.model.PortForwardRule
 import dev.pocketdock.data.model.VmPhase
 import dev.pocketdock.data.model.VmRuntimeState
+import dev.pocketdock.service.PocketDockTileService
 import dev.pocketdock.ui.components.DiagnosticsRow
 import dev.pocketdock.ui.components.MetricMeter
+import dev.pocketdock.ui.components.SectionCard
 import dev.pocketdock.ui.components.SectionHeader
+import dev.pocketdock.ui.components.SharpBadgeShape
+import dev.pocketdock.ui.components.SharpCardShape
 import dev.pocketdock.ui.components.StatusPill
 import dev.pocketdock.ui.components.formatBytes
 import dev.pocketdock.ui.components.formatUptime
@@ -77,7 +79,7 @@ fun DashboardScreen(
     onRefreshDiagnostics: () -> Unit,
     onOpenContainers: () -> Unit,
     onOpenTerminal: () -> Unit,
-    onCopyUrl: (String) -> Unit
+    onShowMessage: (String) -> Unit
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -104,14 +106,11 @@ fun DashboardScreen(
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Status Card (fixed pill layout: left Column weighted so pill never crushes vertically)
+        // 1. Host Engine status card
         item {
-            Card(
-                shape = RoundedCornerShape(12.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-            ) {
+            SectionCard {
                 Column(modifier = Modifier.padding(12.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -119,12 +118,7 @@ fun DashboardScreen(
                         verticalAlignment = Alignment.Top
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                "Docker Host Engine",
-                                style = MaterialTheme.typography.titleMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Text("Docker Host Engine", style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Spacer(Modifier.height(2.dp))
                             Text(
                                 text = vmState.message,
@@ -141,18 +135,10 @@ fun DashboardScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         StatusPill(label = "QEMU VM", color = MaterialTheme.colorScheme.primary, showDot = false)
                         if (vmState.dockerVersion.isNotBlank()) {
-                            StatusPill(
-                                label = "Docker ${vmState.dockerVersion}",
-                                color = MaterialTheme.colorScheme.secondary,
-                                showDot = false
-                            )
+                            StatusPill(label = "Docker ${vmState.dockerVersion}", color = MaterialTheme.colorScheme.secondary, showDot = false)
                         }
                         if (vmState.phase == VmPhase.RUNNING) {
-                            StatusPill(
-                                label = "Up ${formatUptime(vmState.uptimeSec)}",
-                                color = RunningGreen,
-                                showDot = false
-                            )
+                            StatusPill(label = "Up ${formatUptime(vmState.uptimeSec)}", color = RunningGreen, showDot = false)
                         }
                     }
 
@@ -162,31 +148,30 @@ fun DashboardScreen(
                             VmPhase.ASSETS_MISSING -> {
                                 Button(
                                     onClick = onOpenTerminal,
+                                    shape = SharpBadgeShape,
                                     colors = ButtonDefaults.buttonColors(containerColor = StartingAmber),
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(38.dp)
+                                    modifier = Modifier.weight(1f).height(36.dp)
                                 ) {
-                                    Icon(Icons.Default.Build, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Icon(Icons.Default.Build, contentDescription = null, modifier = Modifier.size(15.dp))
                                     Spacer(Modifier.width(6.dp))
-                                    Text("Open Terminal Setup", style = MaterialTheme.typography.titleSmall)
+                                    Text("Open Terminal", style = MaterialTheme.typography.titleSmall)
                                 }
                                 OutlinedButton(
                                     onClick = { showSetupDialog = true },
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                    modifier = Modifier.height(38.dp)
+                                    shape = SharpBadgeShape,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    modifier = Modifier.height(36.dp)
                                 ) {
-                                    Text("Info", style = MaterialTheme.typography.titleSmall)
+                                    Text("Setup Info", style = MaterialTheme.typography.titleSmall)
                                 }
                             }
                             VmPhase.STOPPED, VmPhase.ERROR -> {
                                 Button(
                                     onClick = onStartHost,
+                                    shape = SharpBadgeShape,
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(38.dp)
+                                    modifier = Modifier.weight(1f).height(36.dp)
                                 ) {
                                     Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))
@@ -196,11 +181,10 @@ fun DashboardScreen(
                             else -> {
                                 Button(
                                     onClick = onStopHost,
+                                    shape = SharpBadgeShape,
                                     colors = ButtonDefaults.buttonColors(containerColor = ErrorRed),
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(38.dp)
+                                    modifier = Modifier.weight(1f).height(36.dp)
                                 ) {
                                     Icon(Icons.Default.Stop, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))
@@ -208,10 +192,9 @@ fun DashboardScreen(
                                 }
                                 OutlinedButton(
                                     onClick = onRestartHost,
+                                    shape = SharpBadgeShape,
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(38.dp)
+                                    modifier = Modifier.weight(1f).height(36.dp)
                                 ) {
                                     Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))
@@ -224,15 +207,10 @@ fun DashboardScreen(
             }
         }
 
-        // Quick counters row
+        // 2. Quick tiles
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                Card(
-                    onClick = onOpenContainers,
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-                ) {
+                SectionCard(onClick = onOpenContainers, modifier = Modifier.weight(1f)) {
                     Column(modifier = Modifier.padding(12.dp)) {
                         Text("CONTAINERS", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Spacer(Modifier.height(2.dp))
@@ -245,53 +223,39 @@ fun DashboardScreen(
                     }
                 }
                 val ipText = vmState.wifiIp.ifBlank { "127.0.0.1" }
-                Card(
+                SectionCard(
                     onClick = {
                         clipboard.setText(AnnotatedString(ipText))
-                        onCopyUrl("Copied IP $ipText")
+                        onShowMessage("Copied IP $ipText")
                     },
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                    modifier = Modifier.weight(1f)
                 ) {
                     Column(modifier = Modifier.padding(12.dp)) {
                         Text("NETWORK IP", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = ipText,
-                            style = MaterialTheme.typography.titleMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        Text(ipText, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text("Tap to copy", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
         }
 
-        // Guest VM live telemetry
+        // 3. Guest Telemetry (only while running)
         if (vmState.phase == VmPhase.RUNNING) {
             item {
                 SectionHeader("Guest Telemetry")
-                Card(
-                    shape = RoundedCornerShape(12.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-                ) {
+                SectionCard {
                     Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        MetricMeter("CPU Usage", String.format("%.1f%%", vmState.cpuPercent), (vmState.cpuPercent / 100.0).toFloat())
                         MetricMeter(
-                            label = "CPU Usage",
-                            valueText = String.format("%.1f%%", vmState.cpuPercent),
-                            fraction = (vmState.cpuPercent / 100.0).toFloat()
+                            "Guest Memory",
+                            "${formatBytes(vmState.memUsedBytes)} / ${formatBytes(vmState.memTotalBytes)}",
+                            if (vmState.memTotalBytes > 0) vmState.memUsedBytes.toFloat() / vmState.memTotalBytes else 0f
                         )
                         MetricMeter(
-                            label = "Guest Memory",
-                            valueText = "${formatBytes(vmState.memUsedBytes)} / ${formatBytes(vmState.memTotalBytes)}",
-                            fraction = if (vmState.memTotalBytes > 0) vmState.memUsedBytes.toFloat() / vmState.memTotalBytes else 0f
-                        )
-                        MetricMeter(
-                            label = "Docker Disk",
-                            valueText = "${formatBytes(vmState.diskUsedBytes)} / ${formatBytes(vmState.diskTotalBytes)}",
-                            fraction = if (vmState.diskTotalBytes > 0) vmState.diskUsedBytes.toFloat() / vmState.diskTotalBytes else 0f,
+                            "Docker Disk",
+                            "${formatBytes(vmState.diskUsedBytes)} / ${formatBytes(vmState.diskTotalBytes)}",
+                            if (vmState.diskTotalBytes > 0) vmState.diskUsedBytes.toFloat() / vmState.diskTotalBytes else 0f,
                             color = StartingAmber
                         )
                     }
@@ -299,19 +263,14 @@ fun DashboardScreen(
             }
         }
 
-        // Exposed Endpoints (only shown when user actually adds/runs services!)
+        // 4. Exposed Endpoints (empty by default until user adds services)
         if (activeEndpoints.isNotEmpty()) {
             item { SectionHeader("Exposed Endpoints") }
             items(activeEndpoints, key = { it.id }) { rule ->
                 val url = rule.url(vmState.wifiIp)
-                Card(
-                    shape = RoundedCornerShape(10.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-                ) {
+                SectionCard {
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -333,8 +292,9 @@ fun DashboardScreen(
                         TextButton(
                             onClick = {
                                 clipboard.setText(AnnotatedString(url))
-                                onCopyUrl("Copied $url")
+                                onShowMessage("Copied $url")
                             },
+                            shape = SharpBadgeShape,
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
                         ) {
                             Text("Copy", style = MaterialTheme.typography.bodySmall)
@@ -344,27 +304,43 @@ fun DashboardScreen(
             }
         }
 
-        // Background Persistence Checklist
+        // 5. System & Controls (Quick Settings Tile + Background Health)
         item {
-            SectionHeader("Background Persistence")
-            Card(
-                shape = RoundedCornerShape(12.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-            ) {
+            SectionHeader("Quick Control & Persistence")
+            SectionCard {
                 Column(modifier = Modifier.padding(12.dp)) {
-                    DiagnosticsRow(
-                        "Notifications",
-                        if (diagnostics.notificationsGranted) "Granted" else "Action needed",
-                        if (diagnostics.notificationsGranted) RunningGreen else StartingAmber
-                    )
-                    if (!diagnostics.notificationsGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text("Quick Settings Tile", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("Toggle host from Wi-Fi / Bluetooth shade", style = MaterialTheme.typography.labelMedium)
+                        }
                         TextButton(
-                            onClick = { notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) },
-                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+                            onClick = { PocketDockTileService.requestPinTile(context, onShowMessage) },
+                            shape = SharpBadgeShape,
+                            modifier = Modifier.border(1.dp, MaterialTheme.colorScheme.outlineVariant, SharpBadgeShape),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
                         ) {
-                            Text("Enable Foreground Notification", style = MaterialTheme.typography.bodySmall)
+                            Text("Pin Tile", style = MaterialTheme.typography.bodySmall)
                         }
                     }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    DiagnosticsRow(
+                        "Notifications",
+                        if (diagnostics.notificationsGranted) "Silent (minimal)" else "Action needed",
+                        if (diagnostics.notificationsGranted) RunningGreen else StartingAmber
+                    )
+                    if (!diagnostics.notificationsGranted) {
+                        TextButton(
+                            onClick = { notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) },
+                            shape = SharpBadgeShape,
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+                        ) { Text("Allow Service Channel", style = MaterialTheme.typography.bodySmall) }
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     DiagnosticsRow(
                         "Battery Optimization",
                         if (diagnostics.batteryOptimizationIgnored) "Unrestricted" else "Restricted",
@@ -374,18 +350,16 @@ fun DashboardScreen(
                         TextButton(
                             onClick = {
                                 runCatching {
-                                    val intent = Intent(
-                                        Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-                                        Uri.parse("package:${context.packageName}")
+                                    context.startActivity(
+                                        Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${context.packageName}"))
                                     )
-                                    context.startActivity(intent)
                                 }
                             },
+                            shape = SharpBadgeShape,
                             contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
-                        ) {
-                            Text("Set Battery to Unrestricted", style = MaterialTheme.typography.bodySmall)
-                        }
+                        ) { Text("Set Unrestricted", style = MaterialTheme.typography.bodySmall) }
                     }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     DiagnosticsRow(
                         "Thermal Status",
                         vmState.thermalStatus,
@@ -395,32 +369,35 @@ fun DashboardScreen(
             }
         }
 
-        // Device Diagnostics card (clean two-column layout, zero overlap)
+        // 6. Device Diagnostics
         item {
             SectionHeader("Device Diagnostics") {
                 TextButton(
                     onClick = onRefreshDiagnostics,
+                    shape = SharpBadgeShape,
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
-                ) {
-                    Text("Recheck", style = MaterialTheme.typography.bodySmall)
-                }
+                ) { Text("Recheck", style = MaterialTheme.typography.bodySmall) }
             }
-            Card(
-                shape = RoundedCornerShape(12.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-            ) {
+            SectionCard {
                 Column(modifier = Modifier.padding(12.dp)) {
                     DiagnosticsRow("Android", "${diagnostics.androidVersion} (API ${diagnostics.apiLevel})")
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     DiagnosticsRow("Host Kernel", diagnostics.kernelVersion)
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     DiagnosticsRow("Guest Kernel", vmState.guestKernel.ifBlank { "VM stopped" })
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     DiagnosticsRow("ABIs", diagnostics.supportedAbis)
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     DiagnosticsRow("RAM", "${diagnostics.totalRamMb} MB")
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     DiagnosticsRow("Free Storage", String.format("%.1f GB", diagnostics.freeStorageGb))
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     DiagnosticsRow(
                         "QEMU Binary",
                         if (diagnostics.qemuBinaryReady) "Installed" else "Missing",
                         if (diagnostics.qemuBinaryReady) RunningGreen else ErrorRed
                     )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     DiagnosticsRow(
                         "Alpine Image",
                         if (diagnostics.guestImageReady) "Ready" else "Missing",
@@ -434,35 +411,37 @@ fun DashboardScreen(
     if (showSetupDialog) {
         AlertDialog(
             onDismissRequest = { showSetupDialog = false },
-            title = { Text("Install Runtime Dependencies", style = MaterialTheme.typography.titleMedium) },
+            shape = SharpCardShape,
+            title = { Text("Runtime Setup", style = MaterialTheme.typography.titleMedium) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        "PocketDock keeps the APK lean and lets you download or update QEMU & Alpine separately right inside the built-in Terminal (no APK rebuild needed):",
+                        "Android 13+ (targetSdk 35) keeps Google Play Protect clean. Bundle QEMU in jniLibs/arm64-v8a/, and download or update the Alpine VM image anytime in Terminal:",
                         style = MaterialTheme.typography.bodySmall
                     )
                     Text(
-                        "pocketdock status\npocketdock download qemu <url> [sha256]\npocketdock download image <url> [sha256]\npocketdock start",
+                        "pocketdock status\npocketdock download image <url>\npocketdock start",
                         fontFamily = FontFamily.Monospace,
                         fontSize = 10.sp,
                         lineHeight = 14.sp,
                         color = MaterialTheme.colorScheme.primary
                     )
                     Text(
-                        "Status: QEMU=${if (diagnostics.qemuBinaryReady) "OK" else "MISSING"}, Image=${if (diagnostics.guestImageReady) "OK" else "MISSING"}",
+                        "QEMU=${if (diagnostics.qemuBinaryReady) "OK" else "MISSING"}  IMAGE=${if (diagnostics.guestImageReady) "OK" else "MISSING"}",
                         style = MaterialTheme.typography.labelMedium,
                         color = ErrorRed
                     )
                 }
             },
-            dismissButton = {
-                TextButton(onClick = { showSetupDialog = false }) { Text("Close") }
-            },
+            dismissButton = { TextButton(onClick = { showSetupDialog = false }, shape = SharpBadgeShape) { Text("Close") } },
             confirmButton = {
-                TextButton(onClick = {
-                    showSetupDialog = false
-                    onOpenTerminal()
-                }) { Text("Open Terminal") }
+                TextButton(
+                    onClick = {
+                        showSetupDialog = false
+                        onOpenTerminal()
+                    },
+                    shape = SharpBadgeShape
+                ) { Text("Open Terminal") }
             }
         )
     }

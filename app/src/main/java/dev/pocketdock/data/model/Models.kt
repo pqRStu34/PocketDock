@@ -80,7 +80,7 @@ data class VmConfig(
     val wakePolicy: WakePolicy = WakePolicy.ALWAYS,
     val autoStartOnBoot: Boolean = false,
     val amoledDark: Boolean = false,
-    val dynamicColor: Boolean = true,
+    val dynamicColor: Boolean = false,
     val palette: ThemePalette = ThemePalette.OCEAN
 )
 

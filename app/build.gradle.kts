@@ -11,12 +11,8 @@ android {
 
     defaultConfig {
         applicationId = "dev.pocketdock"
-        minSdk = 26
-        // Matches Termux (termux/termux-app): allows execve() of separately downloaded
-        // and independently updated runtime binaries under filesDir/runtime/ on Android 10-16.
-        // Sideload distribution only; still above Android 14-16's API 24 install floor.
-        //noinspection ExpiredTargetSdkVersion
-        targetSdk = 28
+        minSdk = 33
+        targetSdk = 35
         versionCode = 1
         versionName = "1.0.0"
 

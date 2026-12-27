@@ -278,18 +278,18 @@ class RuntimeManager(private val context: Context) {
             else -> "MISSING"
         }
         return buildString {
-            appendLine("PocketDock Runtime Status")
-            appendLine("  PREFIX:     ${runtimeDir.absolutePath}")
-            appendLine("  HOME:       ${homeDir.absolutePath}")
-            appendLine("  QEMU:       $qemuSrc (${paths.qemuBinary.absolutePath})")
-            appendLine("  Exec OK:    ${paths.qemuInstalled}")
-            appendLine("  VM Image:   $imgSrc")
-            appendLine("  Kernel:     ${if (paths.kernel.exists()) "OK (${paths.kernel.length() / 1024} KB)" else "MISSING"}")
-            appendLine("  Initramfs:  ${if (paths.initramfs.exists()) "OK (${paths.initramfs.length() / 1024} KB)" else "MISSING"}")
-            appendLine("  Base qcow2: ${if (paths.baseImage.exists()) "OK (${paths.baseImage.length() / (1024 * 1024)} MB)" else "MISSING"}")
-            appendLine("  User disk:  ${if (paths.userDisk.exists()) "OK (${paths.userDisk.length() / (1024 * 1024)} MB)" else "not created yet"}")
-            if (versions.qemuSource.isNotBlank()) appendLine("  QEMU URL:   ${versions.qemuSource}")
-            if (versions.imageSource.isNotBlank()) appendLine("  Image URL:  ${versions.imageSource}")
+            appendLine("== Runtime Status ==")
+            appendLine("  PREFIX     ${runtimeDir.absolutePath}")
+            appendLine("  HOME       ${homeDir.absolutePath}")
+            appendLine("  QEMU       $qemuSrc")
+            appendLine("  EXEC_OK    ${paths.qemuInstalled}")
+            appendLine("  VM_IMAGE   $imgSrc")
+            appendLine("  KERNEL     ${if (paths.kernel.exists()) "OK (${paths.kernel.length() / 1024} KB)" else "MISSING"}")
+            appendLine("  INITRAMFS  ${if (paths.initramfs.exists()) "OK (${paths.initramfs.length() / 1024} KB)" else "MISSING"}")
+            appendLine("  BASE_IMG   ${if (paths.baseImage.exists()) "OK (${paths.baseImage.length() / (1024 * 1024)} MB)" else "MISSING"}")
+            appendLine("  USER_DISK  ${if (paths.userDisk.exists()) "OK (${paths.userDisk.length() / (1024 * 1024)} MB)" else "pending"}")
+            if (versions.qemuSource.isNotBlank()) appendLine("  QEMU_URL   ${versions.qemuSource}")
+            if (versions.imageSource.isNotBlank()) appendLine("  IMAGE_URL  ${versions.imageSource}")
         }.trimEnd()
     }
 }
