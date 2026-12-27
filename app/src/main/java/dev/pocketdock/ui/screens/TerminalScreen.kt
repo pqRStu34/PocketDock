@@ -97,7 +97,7 @@ fun TerminalScreen(
         uiScope.launch {
             parts.forEachIndexed { idx, segment ->
                 if (idx == parts.lastIndex && segment.isEmpty()) return@forEachIndexed
-                if (segment == "$ " || segment.isEmpty() && lines.lastOrNull()?.isEmpty() == true) {
+                if ((isHostMode && segment == "$ ") || (segment.isEmpty() && lines.lastOrNull()?.isEmpty() == true)) {
                     if (segment.isEmpty()) lines.add("")
                     return@forEachIndexed
                 }
@@ -148,14 +148,17 @@ fun TerminalScreen(
                     override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                         uiScope.launch {
                             connected = false
-                            lines.add("ERROR: disconnected (${t.message})")
+                            val httpInfo = if (response != null) " HTTP ${response.code} ${response.message}" else ""
+                            val errInfo = "${t.javaClass.simpleName}: ${t.message ?: "EOF"}$httpInfo"
+                            lines.add("ERROR: disconnected ($errInfo)")
                         }
                     }
 
                     override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                         uiScope.launch {
                             connected = false
-                            lines.add("[WARN] session closed")
+                            val detail = if (reason.isNotBlank()) " ($code: $reason)" else " ($code)"
+                            lines.add("[WARN] session closed$detail")
                         }
                     }
                 }

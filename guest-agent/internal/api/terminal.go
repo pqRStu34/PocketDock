@@ -2,12 +2,14 @@ package api
 
 import (
 	"bufio"
+	"context"
 	"crypto/sha1"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"os/exec"
@@ -15,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"pocketdock-agent/internal/docker"
@@ -22,11 +25,12 @@ import (
 
 const wsGUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
-// Simple pure-Go RFC 6455 WebSocket connection wrapper for PTY terminal streaming.
+// Simple pure-Go RFC 6455 WebSocket connection wrapper for PTY/pipe terminal streaming.
 type wsConn struct {
-	rw  io.ReadWriteCloser
-	br  *bufio.Reader
-	wmu sync.Mutex
+	rw        io.ReadWriteCloser
+	br        *bufio.Reader
+	wmu       sync.Mutex
+	closeOnce sync.Once
 }
 
 func upgradeWebSocket(w http.ResponseWriter, r *http.Request) (*wsConn, error) {
@@ -83,6 +87,18 @@ func (c *wsConn) WriteMessage(opcode byte, payload []byte) error {
 		return err
 	}
 	return nil
+}
+
+func (c *wsConn) WriteClose(code uint16, reason string) {
+	c.closeOnce.Do(func() {
+		if len(reason) > 120 {
+			reason = reason[:120]
+		}
+		payload := make([]byte, 2+len(reason))
+		binary.BigEndian.PutUint16(payload[:2], code)
+		copy(payload[2:], reason)
+		_ = c.WriteMessage(8, payload)
+	})
 }
 
 func (c *wsConn) ReadMessage() (byte, []byte, error) {
@@ -163,6 +179,9 @@ func openPTY() (*os.File, *os.File, error) {
 }
 
 func setWinsize(f *os.File, cols, rows uint16) {
+	if f == nil {
+		return
+	}
 	if cols == 0 {
 		cols = 80
 	}
@@ -179,6 +198,59 @@ type resizeMsg struct {
 	Rows uint16 `json:"rows"`
 }
 
+func buildShellCmd(ctx context.Context, containerID string, usePTY bool) *exec.Cmd {
+	if containerID != "" {
+		if usePTY {
+			return exec.CommandContext(ctx, "docker", "exec", "-it", containerID, "/bin/sh")
+		}
+		return exec.CommandContext(ctx, "docker", "exec", "-i", containerID, "/bin/sh")
+	}
+	return exec.CommandContext(ctx, "/bin/sh", "-i")
+}
+
+func startShellSession(ctx context.Context, containerID string) (cmd *exec.Cmd, stdin io.WriteCloser, stdout io.Reader, ptyFile *os.File, usedPTY bool, err error) {
+	// Attempt interactive PTY first.
+	ptmx, pts, ptyErr := openPTY()
+	if ptyErr == nil {
+		setWinsize(ptmx, 80, 24)
+		c := buildShellCmd(ctx, containerID, true)
+		c.Env = append(os.Environ(), "TERM=xterm-256color")
+		c.Stdin = pts
+		c.Stdout = pts
+		c.Stderr = pts
+		c.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
+		if startErr := c.Start(); startErr == nil {
+			_ = pts.Close()
+			return c, ptmx, ptmx, ptmx, true, nil
+		} else {
+			log.Printf("terminal: PTY start failed (container=%q): %v; retrying with pipes", containerID, startErr)
+			_ = pts.Close()
+			_ = ptmx.Close()
+		}
+	} else {
+		log.Printf("terminal: openPTY failed (container=%q): %v; falling back to pipes", containerID, ptyErr)
+	}
+
+	// Fallback: plain stdin/stdout/stderr pipes (works even without /dev/pts or Setctty).
+	c := buildShellCmd(ctx, containerID, false)
+	c.Env = append(os.Environ(), "TERM=dumb")
+	inPipe, err := c.StdinPipe()
+	if err != nil {
+		return nil, nil, nil, nil, false, err
+	}
+	outPipe, err := c.StdoutPipe()
+	if err != nil {
+		_ = inPipe.Close()
+		return nil, nil, nil, nil, false, err
+	}
+	c.Stderr = c.Stdout
+	if err := c.Start(); err != nil {
+		_ = inPipe.Close()
+		return nil, nil, nil, nil, false, err
+	}
+	return c, inPipe, outPipe, nil, false, nil
+}
+
 func (s *Server) handleTerminalWS(w http.ResponseWriter, r *http.Request) {
 	containerID := strings.TrimSpace(r.URL.Query().Get("container"))
 	if containerID != "" && !docker.IsValidIDOrName(containerID) {
@@ -188,61 +260,73 @@ func (s *Server) handleTerminalWS(w http.ResponseWriter, r *http.Request) {
 
 	ws, err := upgradeWebSocket(w, r)
 	if err != nil {
+		log.Printf("terminal: upgrade failed: %v", err)
 		return
 	}
-	defer ws.Close()
-
-	ptmx, pts, err := openPTY()
-	if err != nil {
-		_ = ws.WriteMessage(1, []byte("Failed to allocate PTY: "+err.Error()+"\r\n"))
-		return
-	}
-	defer ptmx.Close()
-	setWinsize(ptmx, 80, 24)
-
-	var cmd *exec.Cmd
-	if containerID != "" {
-		cmd = exec.CommandContext(r.Context(), "docker", "exec", "-it", containerID, "/bin/sh")
-	} else {
-		cmd = exec.CommandContext(r.Context(), "/bin/sh", "-l")
-	}
-	cmd.Env = append(os.Environ(), "TERM=xterm-256color")
-	cmd.Stdin = pts
-	cmd.Stdout = pts
-	cmd.Stderr = pts
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true}
-
-	if err := cmd.Start(); err != nil {
-		pts.Close()
-		_ = ws.WriteMessage(1, []byte("Failed to start shell: "+err.Error()+"\r\n"))
-		return
-	}
-	pts.Close()
+	closeCode := uint16(1000)
+	closeReason := "session closed"
 	defer func() {
-		_ = cmd.Process.Kill()
+		ws.WriteClose(closeCode, closeReason)
+		time.Sleep(25 * time.Millisecond)
+		_ = ws.Close()
+	}()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	cmd, stdinW, stdoutR, ptyFile, usedPTY, err := startShellSession(ctx, containerID)
+	if err != nil {
+		log.Printf("terminal: shell start failed (container=%q): %v", containerID, err)
+		_ = ws.WriteMessage(1, []byte("Failed to start shell: "+err.Error()+"\r\n"))
+		closeCode = 1011
+		closeReason = "shell start failed"
+		return
+	}
+	if !usedPTY {
+		_ = ws.WriteMessage(1, []byte("[WARN] PTY unavailable; connected in pipe mode.\r\n"))
+	}
+	defer func() {
+		_ = stdinW.Close()
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
 		_ = cmd.Wait()
 	}()
 
-	done := make(chan struct{})
+	outDone := make(chan struct{})
 	go func() {
-		defer close(done)
+		defer close(outDone)
 		buf := make([]byte, 4096)
 		for {
-			n, err := ptmx.Read(buf)
+			n, rerr := stdoutR.Read(buf)
 			if n > 0 {
 				if werr := ws.WriteMessage(2, buf[:n]); werr != nil {
+					log.Printf("terminal: ws write error: %v", werr)
 					return
 				}
 			}
-			if err != nil {
+			if rerr != nil {
+				if rerr != io.EOF && !errors.Is(rerr, syscall.EIO) {
+					log.Printf("terminal: shell read error (container=%q): %v", containerID, rerr)
+				}
 				return
 			}
 		}
 	}()
 
+	// If the shell process exits on its own, notify the client and close cleanly.
+	go func() {
+		<-outDone
+		ws.WriteClose(1000, "shell exited")
+		_ = ws.Close()
+	}()
+
 	for {
-		opcode, payload, err := ws.ReadMessage()
-		if err != nil {
+		opcode, payload, rerr := ws.ReadMessage()
+		if rerr != nil {
+			if rerr != io.EOF {
+				log.Printf("terminal: ws read error (container=%q): %v", containerID, rerr)
+			}
 			break
 		}
 		switch opcode {
@@ -253,17 +337,18 @@ func (s *Server) handleTerminalWS(w http.ResponseWriter, r *http.Request) {
 		case 1: // text (may be resize control message)
 			var rm resizeMsg
 			if len(payload) > 0 && payload[0] == '{' && json.Unmarshal(payload, &rm) == nil && rm.Type == "resize" {
-				setWinsize(ptmx, rm.Cols, rm.Rows)
+				setWinsize(ptyFile, rm.Cols, rm.Rows)
 				continue
 			}
-			if _, err := ptmx.Write(payload); err != nil {
+			if _, werr := stdinW.Write(payload); werr != nil {
 				return
 			}
 		case 2: // binary keystrokes
-			if _, err := ptmx.Write(payload); err != nil {
+			if _, werr := stdinW.Write(payload); werr != nil {
 				return
 			}
 		}
 	}
-	<-done
+	cancel()
+	<-outDone
 }

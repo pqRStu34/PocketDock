@@ -58,7 +58,10 @@ class AgentApiClient(
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
     private val streamClient: OkHttpClient by lazy {
-        client.newBuilder().readTimeout(0, TimeUnit.MILLISECONDS).build()
+        client.newBuilder()
+            .readTimeout(0, TimeUnit.MILLISECONDS)
+            .pingInterval(20, TimeUnit.SECONDS)
+            .build()
     }
 
     private fun Request.Builder.withAuth(): Request.Builder {
