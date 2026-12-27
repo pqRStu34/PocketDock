@@ -66,6 +66,7 @@ fun StacksScreen(
     onAction: (name: String, action: String) -> Unit,
     onDelete: (name: String) -> Unit
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var editorVisible by remember { mutableStateOf(false) }
     var editName by remember { mutableStateOf("my-stack") }
@@ -73,16 +74,27 @@ fun StacksScreen(
     var editEnv by remember { mutableStateOf("") }
     var editPriority by remember { mutableStateOf("50") }
 
+    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+            }.getOrNull()?.let { editYaml = it }
+        }
+    }
+
     Scaffold(
         floatingActionButton = {
             if (vmRunning) {
-                FloatingActionButton(onClick = {
-                    editName = "my-stack"
-                    editYaml = DEFAULT_COMPOSE_SNIPPET
-                    editEnv = ""
-                    editPriority = "50"
-                    editorVisible = true
-                }) {
+                FloatingActionButton(
+                    onClick = {
+                        editName = "my-stack"
+                        editYaml = DEFAULT_COMPOSE_SNIPPET
+                        editEnv = ""
+                        editPriority = "50"
+                        editorVisible = true
+                    },
+                    shape = RoundedCornerShape(8.dp)
+                ) {
                     Icon(Icons.Default.Add, contentDescription = "Import Compose Stack")
                 }
             }
@@ -144,12 +156,12 @@ fun StacksScreen(
                             }
                             Spacer(Modifier.height(10.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Button(onClick = { onAction(stack.name, "up") }) {
+                                Button(onClick = { onAction(stack.name, "up") }, shape = RoundedCornerShape(6.dp)) {
                                     Icon(Icons.Default.PlayArrow, contentDescription = null)
                                     Spacer(Modifier.width(4.dp))
                                     Text("Up")
                                 }
-                                OutlinedButton(onClick = { onAction(stack.name, "down") }) {
+                                OutlinedButton(onClick = { onAction(stack.name, "down") }, shape = RoundedCornerShape(6.dp)) {
                                     Icon(Icons.Default.Stop, contentDescription = null)
                                     Text("Down")
                                 }
@@ -190,6 +202,7 @@ fun StacksScreen(
             onYamlChange = { editYaml = it },
             onEnvChange = { editEnv = it },
             onPriorityChange = { editPriority = it.filter(Char::isDigit) },
+            onPickFile = { filePicker.launch(arrayOf("*/*")) },
             onDismiss = { editorVisible = false },
             onDeploy = {
                 editorVisible = false
@@ -209,22 +222,17 @@ private fun ComposeEditorDialog(
     onYamlChange: (String) -> Unit,
     onEnvChange: (String) -> Unit,
     onPriorityChange: (String) -> Unit,
+    onPickFile: () -> Unit,
     onDismiss: () -> Unit,
     onDeploy: () -> Unit
 ) {
-    val context = LocalContext.current
-    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
-            runCatching {
-                context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-            }.getOrNull()?.let(onYamlChange)
-        }
+    val detectedPorts = remember(yaml) {
+        runCatching { ComposePortParser.detectPorts(yaml) }.getOrDefault(emptyList())
     }
-
-    val detectedPorts = remember(yaml) { ComposePortParser.detectPorts(yaml) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(6.dp),
         title = {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -232,7 +240,7 @@ private fun ComposeEditorDialog(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text("Compose Stack")
-                TextButton(onClick = { filePicker.launch(arrayOf("*/*")) }) {
+                TextButton(onClick = onPickFile, shape = RoundedCornerShape(4.dp)) {
                     Icon(Icons.Default.FileOpen, contentDescription = null)
                     Spacer(Modifier.width(4.dp))
                     Text("Import File")
@@ -241,10 +249,15 @@ private fun ComposeEditorDialog(
         },
         text = {
             Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     OutlinedTextField(value = name, onValueChange = onNameChange, label = { Text("Stack Name") }, singleLine = true, modifier = Modifier.weight(2f))
                     OutlinedTextField(value = priority, onValueChange = onPriorityChange, label = { Text("Boot #") }, singleLine = true, modifier = Modifier.weight(1f))
                 }
@@ -280,10 +293,10 @@ private fun ComposeEditorDialog(
             }
         },
         confirmButton = {
-            Button(onClick = onDeploy) { Text("Save & Up") }
+            Button(onClick = onDeploy, shape = RoundedCornerShape(6.dp)) { Text("Save & Up") }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
+            TextButton(onClick = onDismiss, shape = RoundedCornerShape(4.dp)) { Text("Cancel") }
         }
     )
 }

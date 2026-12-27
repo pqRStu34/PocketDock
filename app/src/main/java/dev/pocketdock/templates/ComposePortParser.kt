@@ -20,7 +20,7 @@ object ComposePortParser {
         """^\s*-\s*["']?(?:[\d.]+:)?(\d{1,5}):(\d{1,5})(?:/(tcp|udp))?["']?\s*(?:#.*)?$""",
         RegexOption.IGNORE_CASE
     )
-    private val envVarRegex = Regex("""\$\{([A-Z_][A-Z0-9_]*)(?::-[^}]*)?}""")
+    private val envVarRegex = Regex("""\$\{([A-Z_][A-Z0-9_]*)(?::-[^\}]*)?\}""")
 
     fun suggestSafeHostPort(hostPort: Int): Int {
         return when (hostPort) {
