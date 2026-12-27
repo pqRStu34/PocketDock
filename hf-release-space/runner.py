@@ -101,6 +101,7 @@ def github_request(
     etag: Optional[str] = None,
     content_type: str = "application/json",
     raw_bytes: Optional[bytes] = None,
+    timeout: int = 60,
 ) -> tuple[int, Any, dict[str, str]]:
     url = path_or_url if path_or_url.startswith("http") else f"{GITHUB_API}{path_or_url}"
     data = raw_bytes
@@ -121,7 +122,7 @@ def github_request(
 
     req = urllib.request.Request(url, data=data, method=method, headers=headers)
     try:
-        with urllib.request.urlopen(req, timeout=60) as resp:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
             resp_headers = {k.lower(): v for k, v in resp.headers.items()}
             payload = resp.read()
             if not payload:
@@ -342,6 +343,7 @@ def publish_release(full_name: str, sha: str, branch: str, tag_prefix: str, arti
             upload_url,
             content_type=mime,
             raw_bytes=path.read_bytes(),
+            timeout=300,
         )
         if ucode not in (200, 201):
             raise RuntimeError(f"Failed uploading {path.name} ({ucode}): {ures}")

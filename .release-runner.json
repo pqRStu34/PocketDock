@@ -1,11 +1,15 @@
 {
   "branch": "main",
   "prebuild_commands": [
-    "cd guest-agent && go test ./... && cd .. && ./scripts/build_agent.sh"
+    "cd guest-agent && go test ./... && cd .. && bash scripts/build_agent.sh",
+    "python3 scripts/fetch_termux_qemu.py",
+    "python3 scripts/build_alpine_userspace.py",
+    "mkdir -p build && tar -czf build/alpine-vm-bundle.tar.gz -C app/src/main/assets/vm vmlinuz initramfs base.qcow2.gz manifest.json"
   ],
   "gradle_tasks": ["testDebugUnitTest", "assembleDebug"],
   "artifacts": [
     "app/build/outputs/apk/debug/app-debug.apk",
+    "build/alpine-vm-bundle.tar.gz",
     "guest-agent/dist/pocketdock-agent-arm64",
     "guest-agent/dist/pocketdock-agent-amd64"
   ],

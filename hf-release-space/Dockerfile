@@ -9,7 +9,7 @@ ENV PATH="/opt/gradle-8.8/bin:/usr/local/go/bin:${ANDROID_HOME}/cmdline-tools/la
 
 # System dependencies
 RUN apt-get update -qq && apt-get install -y --no-install-recommends \
-        bash ca-certificates curl git gzip jq python3 unzip wget xz-utils \
+        bash binutils ca-certificates curl e2fsprogs git gzip jq patchelf python3 qemu-utils unzip wget xz-utils zstd \
     && rm -rf /var/lib/apt/lists/*
 
 # Go toolchain (for cross-compiling guest agents)

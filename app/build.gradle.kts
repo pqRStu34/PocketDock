@@ -57,6 +57,10 @@ android {
         }
     }
 
+    androidResources {
+        noCompress += listOf("qcow2", "gz")
+    }
+
     testOptions {
         unitTests.isReturnDefaultValues = true
     }
