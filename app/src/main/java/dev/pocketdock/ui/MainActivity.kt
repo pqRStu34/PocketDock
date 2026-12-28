@@ -10,10 +10,15 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -93,7 +98,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun PocketDockRoot(vm: PocketDockViewModel) {
     val vmState by vm.vmState.collectAsStateWithLifecycle()
@@ -106,6 +111,7 @@ private fun PocketDockRoot(vm: PocketDockViewModel) {
     val serialLogs by vm.serialLogs.collectAsStateWithLifecycle()
     val operation by vm.operation.collectAsStateWithLifecycle()
     val terminalTarget by vm.terminalTarget.collectAsStateWithLifecycle()
+    val terminalUiState by vm.terminalUiState.collectAsStateWithLifecycle()
     val workspacePath by vm.workspacePath.collectAsStateWithLifecycle()
     val workspaceEntries by vm.workspaceEntries.collectAsStateWithLifecycle()
     val workspaceJobs by vm.workspaceJobs.collectAsStateWithLifecycle()
@@ -115,6 +121,7 @@ private fun PocketDockRoot(vm: PocketDockViewModel) {
     var showSettings by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
     val uiScope = rememberCoroutineScope()
+    val imeVisible = WindowInsets.isImeVisible
 
     LaunchedEffect(toast) {
         if (!toast.isNullOrBlank()) {
@@ -161,7 +168,7 @@ private fun PocketDockRoot(vm: PocketDockViewModel) {
                 }
             },
             bottomBar = {
-                if (!showSettings) {
+                if (!showSettings && !(imeVisible && currentDest == Dest.TERMINAL)) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -216,7 +223,12 @@ private fun PocketDockRoot(vm: PocketDockViewModel) {
             },
             snackbarHost = { SnackbarHost(snackbarHostState) }
         ) { padding ->
-            Box(modifier = Modifier.padding(padding)) {
+            Box(
+                modifier = Modifier
+                    .padding(padding)
+                    .consumeWindowInsets(padding)
+                    .imePadding()
+            ) {
                 val vmRunning = vmState.phase == VmPhase.RUNNING
                 if (showSettings) {
                     SettingsScreen(
@@ -294,10 +306,17 @@ private fun PocketDockRoot(vm: PocketDockViewModel) {
                             vmRunning = vmRunning,
                             containers = containers,
                             selectedTarget = terminalTarget,
+                            uiState = terminalUiState,
                             onSelectTarget = vm::setTerminalTarget,
-                            createLocalSession = vm::createLocalTerminalSession,
-                            openWebSocket = vm::openTerminalSocket,
-                            onExecCommand = vm::execTerminalCommand,
+                            onEnsureConnected = vm.terminalController::ensureConnected,
+                            onReconnect = vm.terminalController::reconnect,
+                            onDraftChange = vm.terminalController::setDraftInput,
+                            onSetStdinMode = vm.terminalController::setSendToStdinMode,
+                            onRunOrSend = vm.terminalController::runOrSend,
+                            onSendControl = vm.terminalController::sendControl,
+                            onToggleCollapsed = vm.terminalController::toggleCellCollapsed,
+                            onDeleteCell = vm.terminalController::deleteCell,
+                            onClearCells = vm.terminalController::clearCells,
                             onShowMessage = { msg -> uiScope.launch { snackbarHostState.showSnackbar(msg) } }
                         )
                     }

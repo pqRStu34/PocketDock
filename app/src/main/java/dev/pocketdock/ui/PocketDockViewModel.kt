@@ -93,15 +93,31 @@ class PocketDockViewModel(application: Application) : AndroidViewModel(applicati
     private val _workspaceJobs = MutableStateFlow<List<WorkspaceJob>>(emptyList())
     val workspaceJobs: StateFlow<List<WorkspaceJob>> = _workspaceJobs.asStateFlow()
 
+    val terminalController: TerminalController = TerminalController(
+        context = app,
+        scope = viewModelScope,
+        createLocalSession = ::createLocalTerminalSession,
+        openWebSocket = ::openTerminalSocket,
+        execHttpCommand = ::execTerminalCommand
+    )
+    val terminalUiState: StateFlow<TerminalUiState> = terminalController.uiState
+
     init {
         viewModelScope.launch {
             vmState.collect { st ->
-                if (st.phase == VmPhase.RUNNING) {
+                val running = st.phase == VmPhase.RUNNING
+                terminalController.onVmRunningChanged(running)
+                if (running) {
                     refreshDockerData()
                     refreshWorkspace()
                 }
             }
         }
+    }
+
+    override fun onCleared() {
+        terminalController.closeAll()
+        super.onCleared()
     }
 
     fun refreshDiagnostics() {

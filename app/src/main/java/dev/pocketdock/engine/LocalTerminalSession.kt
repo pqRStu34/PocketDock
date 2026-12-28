@@ -79,23 +79,32 @@ class LocalTerminalSession(
         }
     }
 
-    fun executeLine(rawLine: String) {
+    fun executeLine(
+        rawLine: String,
+        echoCommand: Boolean = true,
+        onDone: ((exitCode: Int) -> Unit)? = null
+    ) {
         val line = rawLine.trim()
         if (line.isEmpty()) {
-            onOutput("@@PROMPT:HOST:~\n")
+            if (echoCommand) onOutput("@@PROMPT:HOST:~\n")
+            onDone?.invoke(0)
             return
         }
-        onOutput("$ $line\n")
+        if (echoCommand) onOutput("$ $line\n")
         val tokens = splitArgs(line)
         if (tokens.firstOrNull() == "pocketdock") {
-            handlePocketDockCommand(tokens.drop(1))
+            handlePocketDockCommand(tokens.drop(1), onDone)
             return
         }
+        sendRawLine(rawLine)
+    }
+
+    fun sendRawLine(rawLine: String) {
         scope.launch {
             runCatching {
                 shellWriter?.let { w ->
-                    w.write(line)
-                    w.write("\n")
+                    w.write(rawLine)
+                    if (!rawLine.endsWith("\n")) w.write("\n")
                     w.flush()
                 } ?: onOutput("ERROR: Shell not running. Tap reconnect.\n")
             }.onFailure { e ->
@@ -108,7 +117,7 @@ class LocalTerminalSession(
         if (bytes == "\u0003") {
             if (activeCommandJob?.isActive == true) {
                 activeCommandJob?.cancel()
-                onOutput("^C (cancelled)\n$ ")
+                onOutput("^C (cancelled)\n")
                 return
             }
             // Restart shell session on Ctrl+C if idle/stuck
@@ -124,67 +133,80 @@ class LocalTerminalSession(
         }
     }
 
-    private fun handlePocketDockCommand(args: List<String>) {
+    private fun handlePocketDockCommand(args: List<String>, onDone: ((Int) -> Unit)? = null) {
         if (args.isEmpty() || args[0] == "help" || args[0] == "--help") {
-            onOutput(HELP_TEXT + "\n$ ")
+            onOutput(HELP_TEXT + "\n")
+            onDone?.invoke(0)
             return
         }
         when (args[0]) {
             "status" -> {
                 val paths = assetExtractor.resolvePaths()
-                onOutput(runtimeManager.statusReport(paths) + "\n$ ")
+                onOutput(runtimeManager.statusReport(paths) + "\n")
+                onDone?.invoke(0)
             }
             "start" -> {
                 onStartHost()
-                onOutput("Requested VM host start.\n$ ")
+                onOutput("Requested VM host start.\n")
+                onDone?.invoke(0)
             }
             "stop" -> {
                 onStopHost()
-                onOutput("Requested VM host stop.\n$ ")
+                onOutput("Requested VM host stop.\n")
+                onDone?.invoke(0)
             }
             "restart" -> {
                 onRestartHost()
-                onOutput("Requested VM host restart.\n$ ")
+                onOutput("Requested VM host restart.\n")
+                onDone?.invoke(0)
             }
             "clean" -> {
                 val freed = runtimeManager.cleanDownloads()
-                onOutput("Cleaned ${freed / 1024} KB of cached archives (user.qcow2 kept).\n$ ")
+                onOutput("Cleaned ${freed / 1024} KB of cached archives (user.qcow2 kept).\n")
+                onDone?.invoke(0)
             }
             "verify" -> {
                 if (args.size < 3) {
-                    onOutput("Usage: pocketdock verify <file> <sha256>\n$ ")
+                    onOutput("Usage: pocketdock verify <file> <sha256>\n")
+                    onDone?.invoke(1)
                     return
                 }
                 activeCommandJob = scope.launch {
                     val f = resolveUserFile(args[1])
                     if (!f.exists()) {
-                        onOutput("File not found: ${f.absolutePath}\n$ ")
+                        onOutput("File not found: ${f.absolutePath}\n")
+                        onDone?.invoke(1)
                         return@launch
                     }
                     val actual = runtimeManager.sha256(f)
                     val ok = actual.equals(args[2].trim(), ignoreCase = true)
-                    onOutput(if (ok) "OK: SHA-256 matches ($actual)\n$ " else "MISMATCH: actual=$actual\n$ ")
+                    onOutput(if (ok) "OK: SHA-256 matches ($actual)\n" else "MISMATCH: actual=$actual\n")
+                    onDone?.invoke(if (ok) 0 else 1)
                 }
             }
             "extract" -> {
                 if (args.size < 2) {
-                    onOutput("Usage: pocketdock extract <archive.tar.gz|.tgz|.tar|.gz> [destDir]\n$ ")
+                    onOutput("Usage: pocketdock extract <archive.tar.gz|.tgz|.tar|.gz> [destDir]\n")
+                    onDone?.invoke(1)
                     return
                 }
                 activeCommandJob = scope.launch {
                     val src = resolveUserFile(args[1])
                     val dest = if (args.size >= 3) resolveUserFile(args[2]) else runtimeManager.runtimeDir
                     if (!src.exists()) {
-                        onOutput("Archive not found: ${src.absolutePath}\n$ ")
+                        onOutput("Archive not found: ${src.absolutePath}\n")
+                        onDone?.invoke(1)
                         return@launch
                     }
                     runCatching {
                         val n = TarExtractor.extract(src, dest)
                         runtimeManager.markExecutables()
                         onRuntimeChanged()
-                        onOutput("Extracted $n entries into ${dest.absolutePath}\n$ ")
+                        onOutput("Extracted $n entries into ${dest.absolutePath}\n")
+                        onDone?.invoke(0)
                     }.onFailure { e ->
-                        onOutput("Extract failed: ${e.message}\n$ ")
+                        onOutput("Extract failed: ${e.message}\n")
+                        onDone?.invoke(1)
                     }
                 }
             }
@@ -192,7 +214,8 @@ class LocalTerminalSession(
                 val kind = args.getOrNull(1)
                 val url = args.getOrNull(2)
                 if (kind == null || url == null) {
-                    onOutput("Usage:\n  pocketdock download qemu <url> [sha256]\n  pocketdock download image <url> [sha256]\n  pocketdock download file <url> <filename> [sha256]\n$ ")
+                    onOutput("Usage:\n  pocketdock download qemu <url> [sha256]\n  pocketdock download image <url> [sha256]\n  pocketdock download file <url> <filename> [sha256]\n")
+                    onDone?.invoke(1)
                     return
                 }
                 activeCommandJob = scope.launch {
@@ -208,25 +231,37 @@ class LocalTerminalSession(
                     }
                     res.onSuccess {
                         onRuntimeChanged()
-                        onOutput("Done.\n$ ")
+                        onOutput("Done.\n")
+                        onDone?.invoke(0)
                     }.onFailure { e ->
-                        onOutput("ERROR: ${e.message}\n$ ")
+                        onOutput("ERROR: ${e.message}\n")
+                        onDone?.invoke(1)
                     }
                 }
             }
             "update-check" -> {
                 val url = args.getOrNull(1)
                 if (url == null) {
-                    onOutput("Usage: pocketdock update-check <manifest-url>\n$ ")
+                    onOutput("Usage: pocketdock update-check <manifest-url>\n")
+                    onDone?.invoke(1)
                     return
                 }
                 activeCommandJob = scope.launch {
                     runtimeManager.fetchText(url)
-                        .onSuccess { onOutput("Remote manifest:\n$it\n\nInstalled:\n${runtimeManager.statusReport(assetExtractor.resolvePaths())}\n$ ") }
-                        .onFailure { onOutput("ERROR: ${it.message}\n$ ") }
+                        .onSuccess {
+                            onOutput("Remote manifest:\n$it\n\nInstalled:\n${runtimeManager.statusReport(assetExtractor.resolvePaths())}\n")
+                            onDone?.invoke(0)
+                        }
+                        .onFailure {
+                            onOutput("ERROR: ${it.message}\n")
+                            onDone?.invoke(1)
+                        }
                 }
             }
-            else -> onOutput("Unknown subcommand '${args[0]}'. Run `pocketdock help`.\n$ ")
+            else -> {
+                onOutput("Unknown subcommand '${args[0]}'. Run `pocketdock help`.\n")
+                onDone?.invoke(1)
+            }
         }
     }
 
