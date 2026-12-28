@@ -13,6 +13,7 @@ import dev.pocketdock.data.model.LogEntry
 import dev.pocketdock.data.model.PortForwardRule
 import dev.pocketdock.data.model.RuntimeProbeItem
 import dev.pocketdock.data.model.StackSummary
+import dev.pocketdock.data.model.TailscaleStatus
 import dev.pocketdock.data.model.VmConfig
 import dev.pocketdock.data.model.VmPhase
 import dev.pocketdock.data.model.VmRuntimeState
@@ -23,6 +24,7 @@ import dev.pocketdock.data.remote.RunContainerPayload
 import dev.pocketdock.engine.BackupManager
 import dev.pocketdock.engine.DeviceDiagnosticsProvider
 import dev.pocketdock.engine.LocalTerminalSession
+import dev.pocketdock.engine.TailscaleManager
 import dev.pocketdock.service.DockerHostService
 import dev.pocketdock.templates.ComposePortParser
 import dev.pocketdock.ui.screens.TERMINAL_HOST
@@ -82,6 +84,12 @@ class PocketDockViewModel(application: Application) : AndroidViewModel(applicati
     private val _runtimeProbing = MutableStateFlow(false)
     val runtimeProbing: StateFlow<Boolean> = _runtimeProbing.asStateFlow()
 
+    private val _tailscaleStatus = MutableStateFlow(TailscaleStatus())
+    val tailscaleStatus: StateFlow<TailscaleStatus> = _tailscaleStatus.asStateFlow()
+
+    private val _tailscaleBusy = MutableStateFlow(false)
+    val tailscaleBusy: StateFlow<Boolean> = _tailscaleBusy.asStateFlow()
+
     private val _operation = MutableStateFlow(OperationDialogState())
     val operation: StateFlow<OperationDialogState> = _operation.asStateFlow()
 
@@ -109,7 +117,9 @@ class PocketDockViewModel(application: Application) : AndroidViewModel(applicati
         scope = viewModelScope,
         createLocalSession = ::createLocalTerminalSession,
         openWebSocket = ::openTerminalSocket,
-        execHttpCommand = ::execTerminalCommand
+        execHttpCommand = { containerId, command, cwd ->
+            app.apiClient.execTerminalCommand(containerId, command, cwd)
+        }
     )
     val terminalUiState: StateFlow<TerminalUiState> = terminalController.uiState
 
@@ -125,11 +135,14 @@ class PocketDockViewModel(application: Application) : AndroidViewModel(applicati
                     refreshWorkspace()
                     if (!probedOnceForRun) {
                         probedOnceForRun = true
+                        ensureGuestDns()
                         refreshRuntimeObservability()
+                        refreshTailscale()
                     }
                 } else {
                     probedOnceForRun = false
                     _runtimeProbes.value = emptyList()
+                    _tailscaleStatus.value = TailscaleStatus()
                 }
             }
         }
@@ -614,6 +627,98 @@ class PocketDockViewModel(application: Application) : AndroidViewModel(applicati
                 }
             }.onFailure { err ->
                 append("ERROR: ${err.message}")
+            }
+        }
+    }
+
+    private fun ensureGuestDns() {
+        viewModelScope.launch {
+            app.apiClient.execTerminalCommand(null, TailscaleManager.ensureDnsScript())
+        }
+    }
+
+    fun refreshTailscale() {
+        if (vmState.value.phase != VmPhase.RUNNING) {
+            _tailscaleStatus.value = TailscaleStatus()
+            return
+        }
+        viewModelScope.launch {
+            _tailscaleBusy.value = true
+            TailscaleManager.probeStatus(app.apiClient)
+                .onSuccess { _tailscaleStatus.value = it }
+                .onFailure { err ->
+                    _tailscaleStatus.update {
+                        it.copy(checked = true, message = "Check failed: ${err.message}")
+                    }
+                }
+            _tailscaleBusy.value = false
+        }
+    }
+
+    fun installTailscale() {
+        runTailscaleOperation("Install Tailscale", TailscaleManager.installScript())
+    }
+
+    fun startTailscaleDaemon() {
+        runTailscaleOperation("Start Tailscale Daemon", TailscaleManager.startDaemonScript())
+    }
+
+    fun stopTailscaleDaemon() {
+        runTailscaleOperation("Stop Tailscale Daemon", TailscaleManager.stopDaemonScript())
+    }
+
+    fun loginTailscale(authKey: String) {
+        val label = if (authKey.isNotBlank()) "Connect Tailscale (Auth Key)" else "Tailscale Login"
+        runTailscaleOperation(label, TailscaleManager.loginScript(authKey)) { output ->
+            val url = TailscaleManager.extractAuthUrl(output)
+            if (url.isNotBlank()) {
+                _tailscaleStatus.update {
+                    it.copy(daemonRunning = true, backendState = "NeedsLogin", authUrl = url, message = "Open login link to authorize")
+                }
+            }
+        }
+    }
+
+    fun enableTailscaleFunnel(port: Int) {
+        runTailscaleOperation("Enable HTTPS Funnel (:$port)", TailscaleManager.enableFunnelScript(port))
+    }
+
+    fun disableTailscaleFunnel() {
+        runTailscaleOperation("Disable HTTPS Funnel", TailscaleManager.disableFunnelScript())
+    }
+
+    fun logoutTailscale() {
+        runTailscaleOperation("Log Out Tailscale", TailscaleManager.logoutScript())
+    }
+
+    private fun runTailscaleOperation(
+        title: String,
+        script: String,
+        onOutput: ((String) -> Unit)? = null
+    ) {
+        if (vmState.value.phase != VmPhase.RUNNING) {
+            _toastMessage.value = "Start the VM host first"
+            return
+        }
+        startOperation(title) { append ->
+            _tailscaleBusy.value = true
+            try {
+                val res = app.apiClient.execTerminalCommand(null, script)
+                res.onSuccess { (out, code) ->
+                    out.lines().filter { it.isNotBlank() }.forEach { line -> append(line) }
+                    onOutput?.invoke(out)
+                    if (code != 0) {
+                        append("ERROR: exit code $code")
+                    }
+                }.onFailure { err ->
+                    append("ERROR: ${err.message}")
+                }
+                TailscaleManager.probeStatus(app.apiClient).onSuccess { st ->
+                    val preservedAuth = if (st.isConnected) "" else st.authUrl.ifBlank { _tailscaleStatus.value.authUrl }
+                    _tailscaleStatus.value = st.copy(authUrl = preservedAuth)
+                }
+            } finally {
+                _tailscaleBusy.value = false
             }
         }
     }

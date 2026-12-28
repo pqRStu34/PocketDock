@@ -52,6 +52,7 @@ import dev.pocketdock.data.model.BindScope
 import dev.pocketdock.data.model.DeviceDiagnostics
 import dev.pocketdock.data.model.PortForwardRule
 import dev.pocketdock.data.model.RuntimeProbeItem
+import dev.pocketdock.data.model.TailscaleStatus
 import dev.pocketdock.data.model.VmPhase
 import dev.pocketdock.data.model.VmRuntimeState
 import dev.pocketdock.ui.components.DiagnosticsRow
@@ -75,6 +76,7 @@ fun DashboardScreen(
     portRules: List<PortForwardRule>,
     runtimeProbes: List<RuntimeProbeItem>,
     runtimeProbing: Boolean,
+    tailscaleStatus: TailscaleStatus,
     onRefreshRuntimes: () -> Unit,
     onStartHost: () -> Unit,
     onStopHost: () -> Unit,
@@ -340,9 +342,42 @@ fun DashboardScreen(
             }
         }
 
-        // 4. Exposed Endpoints (empty by default until user adds services)
-        if (activeEndpoints.isNotEmpty()) {
+        // 4. Exposed Endpoints (includes active Tailscale Funnel HTTPS URL)
+        if (activeEndpoints.isNotEmpty() || tailscaleStatus.isFunnelActive) {
             item { SectionHeader("Exposed Endpoints") }
+            if (tailscaleStatus.isFunnelActive) {
+                item {
+                    SectionCard(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Tailscale Funnel", style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    text = tailscaleStatus.funnelUrl + (tailscaleStatus.funnelPort?.let { " → :$it" } ?: ""),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = RunningGreen,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            StatusPill(label = "HTTPS", color = RunningGreen, showDot = true)
+                            TextButton(
+                                onClick = {
+                                    clipboard.setText(AnnotatedString(tailscaleStatus.funnelUrl))
+                                    onShowMessage("Copied ${tailscaleStatus.funnelUrl}")
+                                },
+                                shape = SharpBadgeShape,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                            ) {
+                                Text("Copy", style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                }
+            }
             items(activeEndpoints, key = { it.id }) { rule ->
                 val url = rule.url(vmState.wifiIp)
                 SectionCard {

@@ -229,6 +229,60 @@ fun TerminalScreen(
             }
         }
 
+        // Live current working directory (cwd) strip
+        val activeCwd = targetState.currentCwd.ifBlank { if (isHostMode) "~" else "/" }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(SharpBadgeShape)
+                .background(TermBg)
+                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, SharpBadgeShape)
+                .clickable {
+                    clipboard.setText(AnnotatedString(activeCwd))
+                    onShowMessage("Copied path: $activeCwd")
+                }
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Icon(
+                Icons.Default.FolderOpen,
+                contentDescription = "Current path",
+                tint = GitBashAnsi.NeonSky,
+                modifier = Modifier.size(13.dp)
+            )
+            Text(
+                text = "cwd",
+                fontFamily = FontFamily.Monospace,
+                fontSize = 9.5.sp,
+                fontWeight = FontWeight.Bold,
+                color = TermMuted
+            )
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = GitBashAnsi.highlightSymbols(activeCwd, GitBashAnsi.White),
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 10.5.sp,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+            if (targetState.httpFallback && vmRunning && !isHostMode) {
+                Text(
+                    text = "HTTP",
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = StartingAmber
+                )
+            }
+        }
+
         // Colab-style notebook cell stream
         Box(
             modifier = Modifier
@@ -636,7 +690,24 @@ private fun TerminalCellCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            Spacer(Modifier.weight(1f))
+            if (!cell.isSystemNotice && cell.cwd.isNotBlank()) {
+                val shortCwd = remember(cell.cwd) {
+                    val clean = cell.cwd.trimEnd('/')
+                    if (clean.length <= 18) clean.ifBlank { "/" }
+                    else "…/${clean.substringAfterLast('/')}"
+                }
+                Text(
+                    text = shortCwd,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 9.sp,
+                    color = GitBashAnsi.NeonSky.copy(alpha = 0.85f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+            } else {
+                Spacer(Modifier.weight(1f))
+            }
 
             if (cell.status == CellStatus.RUNNING && !cell.isSystemNotice) {
                 CompactCellIcon(Icons.Default.Stop, "Stop", ErrorRed, onStop)

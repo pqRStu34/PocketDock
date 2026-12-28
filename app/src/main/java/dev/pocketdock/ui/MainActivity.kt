@@ -110,6 +110,8 @@ private fun PocketDockRoot(vm: PocketDockViewModel) {
     val backupInfo by vm.backupInfo.collectAsStateWithLifecycle()
     val runtimeProbes by vm.runtimeProbes.collectAsStateWithLifecycle()
     val runtimeProbing by vm.runtimeProbing.collectAsStateWithLifecycle()
+    val tailscaleStatus by vm.tailscaleStatus.collectAsStateWithLifecycle()
+    val tailscaleBusy by vm.tailscaleBusy.collectAsStateWithLifecycle()
     val activeLogs by vm.containerLogs.collectAsStateWithLifecycle()
     val serialLogs by vm.serialLogs.collectAsStateWithLifecycle()
     val operation by vm.operation.collectAsStateWithLifecycle()
@@ -239,7 +241,18 @@ private fun PocketDockRoot(vm: PocketDockViewModel) {
                         deviceRamMb = diagnostics.totalRamMb,
                         serialLogs = serialLogs,
                         backupInfo = backupInfo,
+                        portRules = portRules,
+                        tailscaleStatus = tailscaleStatus,
+                        tailscaleBusy = tailscaleBusy,
                         vmRunning = vmRunning,
+                        onRefreshTailscale = vm::refreshTailscale,
+                        onInstallTailscale = vm::installTailscale,
+                        onStartTailscaleDaemon = vm::startTailscaleDaemon,
+                        onStopTailscaleDaemon = vm::stopTailscaleDaemon,
+                        onLoginTailscale = vm::loginTailscale,
+                        onEnableTailscaleFunnel = vm::enableTailscaleFunnel,
+                        onDisableTailscaleFunnel = vm::disableTailscaleFunnel,
+                        onLogoutTailscale = vm::logoutTailscale,
                         onBackupToDrive = vm::backupToDriveUri,
                         onRestoreFromDrive = vm::restoreFromDriveUri,
                         onSaveConfig = vm::saveVmConfig,
@@ -254,6 +267,7 @@ private fun PocketDockRoot(vm: PocketDockViewModel) {
                             portRules = portRules,
                             runtimeProbes = runtimeProbes,
                             runtimeProbing = runtimeProbing,
+                            tailscaleStatus = tailscaleStatus,
                             onRefreshRuntimes = vm::refreshRuntimeObservability,
                             onStartHost = vm::startHost,
                             onStopHost = vm::stopHost,

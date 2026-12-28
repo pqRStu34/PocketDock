@@ -265,13 +265,15 @@ fun OperationLogDialog(
                                 line.contains("completed", ignoreCase = true) -> RunningGreen
                                 else -> TermText
                             }
-                            Text(
-                                text = line,
-                                color = lineColor,
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 11.sp,
-                                lineHeight = 15.sp
-                            )
+                            androidx.compose.foundation.text.selection.SelectionContainer {
+                                Text(
+                                    text = line,
+                                    color = lineColor,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 11.sp,
+                                    lineHeight = 15.sp
+                                )
+                            }
                         }
                     }
                 }

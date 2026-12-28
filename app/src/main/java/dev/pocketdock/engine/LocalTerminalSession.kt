@@ -73,7 +73,7 @@ class LocalTerminalSession(
             if (!paths.qemuInstalled || !hasImage) {
                 onOutput(runtimeManager.statusReport(paths) + "\n\n")
             }
-            onOutput("@@PROMPT:HOST:~\n")
+            onOutput("@@PD_CWD:${runtimeManager.homeDir.absolutePath}@@\n")
         }.onFailure { e ->
             onOutput("ERROR: Failed to launch /system/bin/sh: ${e.message}\n")
         }

@@ -1,10 +1,13 @@
 package dev.pocketdock.ui.screens
 
+import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,17 +23,25 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -48,10 +59,13 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.pocketdock.data.model.BackupInfo
+import dev.pocketdock.data.model.PortForwardRule
+import dev.pocketdock.data.model.TailscaleStatus
 import dev.pocketdock.data.model.ThemePalette
 import dev.pocketdock.data.model.VmConfig
 import dev.pocketdock.data.model.WakePolicy
@@ -60,6 +74,10 @@ import dev.pocketdock.ui.components.SectionCard
 import dev.pocketdock.ui.components.SectionHeader
 import dev.pocketdock.ui.components.SharpBadgeShape
 import dev.pocketdock.ui.components.SharpCardShape
+import dev.pocketdock.ui.components.StatusPill
+import dev.pocketdock.ui.theme.ErrorRed
+import dev.pocketdock.ui.theme.RunningGreen
+import dev.pocketdock.ui.theme.StartingAmber
 import dev.pocketdock.ui.theme.TermBg
 import dev.pocketdock.ui.theme.TermText
 import dev.pocketdock.ui.theme.paletteSwatch
@@ -74,7 +92,18 @@ fun SettingsScreen(
     deviceRamMb: Long,
     serialLogs: List<String>,
     backupInfo: BackupInfo,
+    portRules: List<PortForwardRule>,
+    tailscaleStatus: TailscaleStatus,
+    tailscaleBusy: Boolean,
     vmRunning: Boolean,
+    onRefreshTailscale: () -> Unit,
+    onInstallTailscale: () -> Unit,
+    onStartTailscaleDaemon: () -> Unit,
+    onStopTailscaleDaemon: () -> Unit,
+    onLoginTailscale: (authKey: String) -> Unit,
+    onEnableTailscaleFunnel: (port: Int) -> Unit,
+    onDisableTailscaleFunnel: () -> Unit,
+    onLogoutTailscale: () -> Unit,
     onBackupToDrive: (android.net.Uri, includeWorkspace: Boolean) -> Unit,
     onRestoreFromDrive: (android.net.Uri) -> Unit,
     onSaveConfig: (VmConfig) -> Unit,
@@ -82,11 +111,20 @@ fun SettingsScreen(
     onShowMessage: (String) -> Unit
 ) {
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val maxVmRam = ((deviceRamMb * 0.6).roundToInt()).coerceIn(1024, 6144)
     var showSerialLogs by remember { mutableStateOf(false) }
     var showLicenses by remember { mutableStateOf(false) }
     var oemExpanded by remember { mutableStateOf(false) }
     var includeWorkspaceBackup by remember { mutableStateOf(true) }
+    var tsAuthKey by remember { mutableStateOf("") }
+    var tsPortText by remember(tailscaleStatus.funnelPort) {
+        mutableStateOf(
+            tailscaleStatus.funnelPort?.toString()
+                ?: portRules.firstOrNull { it.enabled }?.hostPort?.toString()
+                ?: "8090"
+        )
+    }
 
     val backupLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/zip")
@@ -277,6 +315,318 @@ fun SettingsScreen(
                                 )
                             }
                         }
+                    }
+                }
+            }
+        }
+
+        item {
+            SectionHeader("Tailscale Funnel (HTTPS)") {
+                if (vmRunning) {
+                    TextButton(
+                        onClick = onRefreshTailscale,
+                        enabled = !tailscaleBusy,
+                        shape = SharpBadgeShape,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                    ) {
+                        Text(if (tailscaleBusy) "Checking…" else "Recheck", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+            SectionCard(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    val tsColor = when {
+                        !vmRunning -> MaterialTheme.colorScheme.secondary
+                        tailscaleStatus.isFunnelActive -> RunningGreen
+                        tailscaleStatus.isConnected -> MaterialTheme.colorScheme.primary
+                        tailscaleStatus.backendState.equals("NeedsLogin", true) -> StartingAmber
+                        !tailscaleStatus.installed -> MaterialTheme.colorScheme.secondary
+                        else -> ErrorRed
+                    }
+                    val tsLabel = when {
+                        !vmRunning -> "VM OFF"
+                        tailscaleStatus.isFunnelActive -> "HTTPS LIVE"
+                        tailscaleStatus.isConnected -> "CONNECTED"
+                        tailscaleStatus.backendState.equals("NeedsLogin", true) -> "LOGIN NEEDED"
+                        tailscaleStatus.daemonRunning -> tailscaleStatus.backendState.uppercase()
+                        tailscaleStatus.installed -> "STOPPED"
+                        tailscaleStatus.checked -> "NOT INSTALLED"
+                        else -> "UNCHECKED"
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Default.Lock, contentDescription = null, tint = tsColor, modifier = Modifier.size(16.dp))
+                            Column {
+                                Text("Public HTTPS via Tailscale", style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    text = if (!vmRunning) {
+                                        "Start the host VM to manage Tailscale Funnel."
+                                    } else {
+                                        tailscaleStatus.message.ifBlank { "Expose local ports over valid HTTPS." }
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        StatusPill(label = tsLabel, color = tsColor)
+                    }
+
+                    if (vmRunning) {
+                        if (tailscaleStatus.version.isNotBlank()) {
+                            Text(
+                                text = "Version ${tailscaleStatus.version}" +
+                                    if (tailscaleStatus.dnsName.isNotBlank()) " · ${tailscaleStatus.dnsName}" else "",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = FontFamily.Monospace,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        if (!tailscaleStatus.installed) {
+                            Button(
+                                onClick = onInstallTailscale,
+                                enabled = !tailscaleBusy,
+                                shape = SharpBadgeShape,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Install Tailscale (ARM64)")
+                            }
+                        } else if (!tailscaleStatus.daemonRunning) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                Button(
+                                    onClick = onStartTailscaleDaemon,
+                                    enabled = !tailscaleBusy,
+                                    shape = SharpBadgeShape,
+                                    modifier = Modifier.weight(1f)
+                                ) { Text("Start Daemon") }
+                                OutlinedButton(
+                                    onClick = onRefreshTailscale,
+                                    enabled = !tailscaleBusy,
+                                    shape = SharpBadgeShape
+                                ) {
+                                    Icon(Icons.Default.Refresh, contentDescription = "Refresh", modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        } else if (!tailscaleStatus.isConnected) {
+                            OutlinedTextField(
+                                value = tsAuthKey,
+                                onValueChange = { tsAuthKey = it },
+                                label = { Text("Auth Key (optional)") },
+                                placeholder = { Text("tskey-auth-… (leave empty for browser link)") },
+                                singleLine = true,
+                                visualTransformation = PasswordVisualTransformation(),
+                                shape = SharpBadgeShape,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                Button(
+                                    onClick = {
+                                        onLoginTailscale(tsAuthKey)
+                                        tsAuthKey = ""
+                                    },
+                                    enabled = !tailscaleBusy,
+                                    shape = SharpBadgeShape,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text(if (tsAuthKey.isNotBlank()) "Connect with Key" else "Get Login Link")
+                                }
+                                OutlinedButton(
+                                    onClick = onStopTailscaleDaemon,
+                                    enabled = !tailscaleBusy,
+                                    shape = SharpBadgeShape
+                                ) { Text("Stop") }
+                            }
+                            if (tailscaleStatus.authUrl.isNotBlank()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(SharpBadgeShape)
+                                        .background(TermBg)
+                                        .border(1.dp, StartingAmber.copy(alpha = 0.5f), SharpBadgeShape)
+                                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = tailscaleStatus.authUrl,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 10.sp,
+                                        color = StartingAmber,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    IconButton(
+                                        onClick = {
+                                            clipboard.setText(AnnotatedString(tailscaleStatus.authUrl))
+                                            onShowMessage("Copied Tailscale login URL")
+                                        },
+                                        modifier = Modifier.size(26.dp)
+                                    ) {
+                                        Icon(Icons.Default.ContentCopy, contentDescription = "Copy link", modifier = Modifier.size(14.dp))
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            runCatching {
+                                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(tailscaleStatus.authUrl)))
+                                            }.onFailure { onShowMessage("Could not open browser") }
+                                        },
+                                        modifier = Modifier.size(26.dp)
+                                    ) {
+                                        Icon(Icons.Default.OpenInNew, contentDescription = "Open login", modifier = Modifier.size(14.dp))
+                                    }
+                                }
+                            }
+                        } else {
+                            // Connected: port picker + Funnel controls
+                            val candidatePorts = remember(portRules) {
+                                (portRules.filter { it.enabled }.map { it.hostPort } + listOf(8090))
+                                    .distinct()
+                            }
+                            if (candidatePorts.isNotEmpty()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    candidatePorts.forEach { port ->
+                                        val selected = tsPortText == port.toString()
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(SharpBadgeShape)
+                                                .background(
+                                                    if (selected) MaterialTheme.colorScheme.primaryContainer
+                                                    else Color.Transparent
+                                                )
+                                                .border(
+                                                    1.dp,
+                                                    if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                                                    SharpBadgeShape
+                                                )
+                                                .clickable { tsPortText = port.toString() }
+                                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                        ) {
+                                            Text(
+                                                ":$port",
+                                                fontFamily = FontFamily.Monospace,
+                                                fontSize = 10.sp,
+                                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            OutlinedTextField(
+                                value = tsPortText,
+                                onValueChange = { tsPortText = it.filter(Char::isDigit).take(5) },
+                                label = { Text("Local Port to Expose via HTTPS") },
+                                singleLine = true,
+                                shape = SharpBadgeShape,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+
+                            val parsedPort = tsPortText.toIntOrNull()
+                            val portValid = parsedPort != null && parsedPort in 1..65535
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                Button(
+                                    onClick = { if (parsedPort != null) onEnableTailscaleFunnel(parsedPort) },
+                                    enabled = !tailscaleBusy && portValid,
+                                    shape = SharpBadgeShape,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text(if (tailscaleStatus.isFunnelActive) "Update Funnel" else "Enable Funnel")
+                                }
+                                if (tailscaleStatus.isFunnelActive) {
+                                    OutlinedButton(
+                                        onClick = onDisableTailscaleFunnel,
+                                        enabled = !tailscaleBusy,
+                                        shape = SharpBadgeShape
+                                    ) { Text("Disable") }
+                                }
+                            }
+
+                            if (tailscaleStatus.isFunnelActive) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(SharpBadgeShape)
+                                        .background(TermBg)
+                                        .border(1.dp, RunningGreen.copy(alpha = 0.55f), SharpBadgeShape)
+                                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = tailscaleStatus.funnelUrl +
+                                            (tailscaleStatus.funnelPort?.let { " → :$it" } ?: ""),
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 10.5.sp,
+                                        color = RunningGreen,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    IconButton(
+                                        onClick = {
+                                            clipboard.setText(AnnotatedString(tailscaleStatus.funnelUrl))
+                                            onShowMessage("Copied ${tailscaleStatus.funnelUrl}")
+                                        },
+                                        modifier = Modifier.size(26.dp)
+                                    ) {
+                                        Icon(Icons.Default.ContentCopy, contentDescription = "Copy HTTPS URL", modifier = Modifier.size(14.dp))
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            runCatching {
+                                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(tailscaleStatus.funnelUrl)))
+                                            }.onFailure { onShowMessage("Could not open browser") }
+                                        },
+                                        modifier = Modifier.size(26.dp)
+                                    ) {
+                                        Icon(Icons.Default.OpenInNew, contentDescription = "Open HTTPS URL", modifier = Modifier.size(14.dp))
+                                    }
+                                }
+                            }
+
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                TextButton(
+                                    onClick = onStopTailscaleDaemon,
+                                    enabled = !tailscaleBusy,
+                                    shape = SharpBadgeShape,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                                ) { Text("Stop Daemon", style = MaterialTheme.typography.bodySmall) }
+                                TextButton(
+                                    onClick = onLogoutTailscale,
+                                    enabled = !tailscaleBusy,
+                                    shape = SharpBadgeShape,
+                                    colors = ButtonDefaults.textButtonColors(contentColor = ErrorRed),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                                ) { Text("Log Out", style = MaterialTheme.typography.bodySmall) }
+                            }
+                        }
+
+                        Text(
+                            text = "Enable MagicDNS, HTTPS Certificates, and Funnel once in your Tailscale Admin Console.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
             }

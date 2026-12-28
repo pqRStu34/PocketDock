@@ -110,6 +110,25 @@ data class BackupInfo(
     val lastBackupName: String = ""
 )
 
+data class TailscaleStatus(
+    val checked: Boolean = false,
+    val installed: Boolean = false,
+    val daemonRunning: Boolean = false,
+    val backendState: String = "Stopped",
+    val dnsName: String = "",
+    val authUrl: String = "",
+    val funnelPort: Int? = null,
+    val funnelUrl: String = "",
+    val version: String = "",
+    val message: String = ""
+) {
+    val isConnected: Boolean
+        get() = backendState.equals("Running", ignoreCase = true)
+
+    val isFunnelActive: Boolean
+        get() = isConnected && funnelUrl.isNotBlank()
+}
+
 @Serializable
 data class ContainerPortDto(
     val IP: String = "",

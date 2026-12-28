@@ -38,6 +38,7 @@ data class TerminalCell(
     val index: Int,
     val target: String,
     val command: String,
+    val cwd: String = "",
     val lines: List<String> = emptyList(),
     val pendingLine: String = "",
     val status: CellStatus = CellStatus.RUNNING,
@@ -57,6 +58,7 @@ data class TerminalCell(
 data class TerminalTargetState(
     val connected: Boolean = false,
     val httpFallback: Boolean = false,
+    val currentCwd: String = "",
     val cells: List<TerminalCell> = emptyList(),
     val activeCellId: Long? = null,
     val draftInput: String = "",
@@ -80,61 +82,21 @@ data class TerminalUiState(
 private data class PersistedNotebook(
     val nextCellId: Long = 1L,
     val commandHistory: List<String> = emptyList(),
-    val cellsByTarget: Map<String, List<TerminalCell>> = emptyMap()
+    val cellsByTarget: Map<String, List<TerminalCell>> = emptyMap(),
+    val cwdByTarget: Map<String, String> = emptyMap()
 )
-
-private class EchoFilter(command: String) {
-    private val expectedLines = ArrayDeque<String>()
-    private var active = true
-
-    init {
-        expectedLines.add("{")
-        command.replace("\r\n", "\n").replace("\r", "\n").split("\n").forEach { l ->
-            val t = l.trim()
-            if (t.isNotEmpty()) expectedLines.add(t)
-        }
-    }
-
-    /** Returns true if this line is likely part of the PTY echo of the wrapped command itself. */
-    fun shouldSkip(line: String): Boolean {
-        val stripped = line.replace(promptPrefixRegex, "").trim()
-        if (stripped.contains("@@PD_DONE:") || stripped == "};") return true
-        if (!active) return false
-        if (expectedLines.isEmpty()) {
-            active = false
-            return false
-        }
-        if (stripped.isEmpty()) return true
-        val head = expectedLines.first()
-        // Busybox ash may echo with prompt prefixes or split long lines across wraps.
-        if (stripped == head || head.startsWith(stripped) && stripped.length >= 2) {
-            if (stripped == head) expectedLines.removeFirst()
-            return true
-        }
-        if (stripped.startsWith("printf ") && stripped.contains("@@PD_DONE:")) {
-            return true
-        }
-        // First real output line ends echo suppression.
-        active = false
-        return false
-    }
-
-    companion object {
-        private val promptPrefixRegex = Regex("""^(?:(?:/[^\s#\$]*|~|[a-zA-Z0-9._-]+:[~/][^\s#\$]*)\s*[#\$>]\s*|>\s*)""")
-    }
-}
 
 /**
  * ViewModel-owned persistent terminal notebook controller.
- * Keeps WebSocket/Host shells, Colab-style run blocks, command history, and drafts alive
- * across tab switches and saves recent blocks to disk.
+ * Keeps WebSocket/Host shells, Colab-style run blocks, command history, live cwd, and drafts
+ * alive across tab switches and saves recent blocks to disk.
  */
 class TerminalController(
     private val context: Context,
     private val scope: CoroutineScope,
     private val createLocalSession: (onOutput: (String) -> Unit) -> LocalTerminalSession,
     private val openWebSocket: (containerId: String?, listener: WebSocketListener) -> WebSocket,
-    private val execHttpCommand: suspend (containerId: String?, command: String) -> Result<Pair<String, Int>>
+    private val execHttpCommand: suspend (containerId: String?, command: String, cwd: String) -> Result<Pair<String, Int>>
 ) {
     private val lock = Any()
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
@@ -146,7 +108,8 @@ class TerminalController(
 
     private val sockets = mutableMapOf<String, WebSocket>()
     private val localSessions = mutableMapOf<String, LocalTerminalSession>()
-    private val echoFilters = mutableMapOf<String, EchoFilter>()
+    // Suppresses 100% of PTY command echo between sending a wrapped cell and receiving @@PD_S:<id>@@.
+    private val awaitingStart = mutableMapOf<String, Long>()
     private val rawPending = mutableMapOf<String, String>()
     private var saveJob: Job? = null
 
@@ -290,7 +253,7 @@ class TerminalController(
 
     private fun disconnectTarget(target: String) {
         val (oldWs, oldLocal) = synchronized(lock) {
-            echoFilters.remove(target)
+            awaitingStart.remove(target)
             rawPending.remove(target)
             sockets.remove(target) to localSessions.remove(target)
         }
@@ -359,11 +322,13 @@ class TerminalController(
         // user can explicitly run a new block in HTTP mode; in WS/Host mode we chain on the shell.
         val cellId = idSeq.getAndIncrement()
         val nextIndex = (state.cells.lastOrNull { !it.isSystemNotice }?.index ?: 0) + 1
+        val cellCwd = state.currentCwd.ifBlank { if (isHost) "~" else "/" }
         val newCell = TerminalCell(
             id = cellId,
             index = nextIndex,
             target = target,
             command = clean,
+            cwd = cellCwd,
             status = CellStatus.RUNNING,
             startedAtMs = System.currentTimeMillis()
         )
@@ -392,7 +357,7 @@ class TerminalController(
                 }
             } else {
                 val wrapped = wrapCommandWithDoneMarker(clean, cellId)
-                synchronized(lock) { echoFilters[target] = EchoFilter(clean) }
+                synchronized(lock) { awaitingStart[target] = cellId }
                 local.sendRawLine(wrapped)
             }
         } else if (state.connected) {
@@ -402,15 +367,25 @@ class TerminalController(
                 return
             }
             val wrapped = wrapCommandWithDoneMarker(clean, cellId)
-            synchronized(lock) { echoFilters[target] = EchoFilter(clean) }
+            synchronized(lock) { awaitingStart[target] = cellId }
             ws.send(wrapped.toByteArray(Charsets.UTF_8).toByteString())
         } else if (state.httpFallback && vmRunning) {
             val containerId = if (target == TERMINAL_VM) null else target
+            val httpCmd = "{\n$clean\n}; _pd_rc=${'$'}?; printf '\\n@@PD_CWD:%s@@\\n' \"${'$'}PWD\"; exit ${'$'}_pd_rc"
             scope.launch {
-                val res = execHttpCommand(containerId, clean)
+                val res = execHttpCommand(containerId, httpCmd, state.currentCwd)
                 res.onSuccess { (out, code) ->
-                    if (out.isNotEmpty()) {
-                        appendCleanedToCell(target, cellId, out, flushFinal = true)
+                    var cleanedOut = out
+                    val cwdMatch = cwdOnlyMarkerRegex.find(cleanedOut)
+                    if (cwdMatch != null) {
+                        val newCwd = cwdMatch.groupValues[1].trim()
+                        if (newCwd.isNotEmpty()) {
+                            updateTarget(target) { it.copy(currentCwd = newCwd) }
+                        }
+                        cleanedOut = cleanedOut.replace(cwdOnlyMarkerRegex, "")
+                    }
+                    if (cleanedOut.isNotEmpty()) {
+                        appendCleanedToCell(target, cellId, cleanedOut, flushFinal = true)
                     }
                     finishCellById(
                         target,
@@ -470,7 +445,7 @@ class TerminalController(
             localList = localSessions.values.toList()
             sockets.clear()
             localSessions.clear()
-            echoFilters.clear()
+            awaitingStart.clear()
             rawPending.clear()
         }
         wsList.forEach { it.close(1000, "app closed") }
@@ -502,35 +477,83 @@ class TerminalController(
         }
 
         val linesToAppend = mutableListOf<String>()
-        var doneMatch: Pair<Long, Int>? = null
+        var doneMatch: Triple<Long, Int, String>? = null
+        var syntaxFailMsg: String? = null
+        var sawCwdUpdate: String? = null
 
-        val filter = synchronized(lock) { echoFilters[target] }
         for (rawLine in completeLines) {
             val line = rawLine.substringAfterLast('\r')
+
+            // Standalone cwd announcement (e.g. from Host shell startup)
+            val cwdOnly = cwdOnlyMarkerRegex.find(line)
+            if (cwdOnly != null) {
+                val p = cwdOnly.groupValues[1].trim()
+                if (p.isNotEmpty()) sawCwdUpdate = p
+                continue
+            }
+
+            // Start marker marks the exact end of PTY command echo.
+            val startMatch = startMarkerRegex.find(line)
+            if (startMatch != null) {
+                val sid = startMatch.groupValues[1].toLongOrNull()
+                synchronized(lock) {
+                    if (awaitingStart[target] == sid) {
+                        awaitingStart.remove(target)
+                    }
+                }
+                continue
+            }
+
+            // While waiting for @@PD_S:<id>@@, drop 100% of PTY command echo lines!
+            val waitingId = synchronized(lock) { awaitingStart[target] }
+            if (waitingId != null) {
+                // If shell rejected the command syntax before printf ran, surface it instead of hanging.
+                val trimmed = line.trim()
+                if (syntaxErrorRegex.containsMatchIn(trimmed)) {
+                    synchronized(lock) { awaitingStart.remove(target) }
+                    syntaxFailMsg = trimmed
+                    linesToAppend.add(trimmed)
+                }
+                continue
+            }
+
             val marker = doneMarkerRegex.find(line)
             if (marker != null) {
                 val cid = marker.groupValues[1].toLongOrNull()
                 val code = marker.groupValues[2].toIntOrNull() ?: 0
+                val cwdVal = marker.groupValues[3].trim()
                 if (cid != null) {
-                    doneMatch = cid to code
+                    doneMatch = Triple(cid, code, cwdVal)
                 }
                 val before = line.substring(0, marker.range.first).trimEnd()
-                if (before.isNotEmpty() && filter?.shouldSkip(before) != true) {
+                if (before.isNotEmpty()) {
                     linesToAppend.add(before)
                 }
                 continue
             }
-            if (filter != null && filter.shouldSkip(line)) {
+
+            // Drop any stray echoed marker text or bare busybox prompt.
+            if (line.contains("@@PD_DONE:") || line.contains("@@PD_S:") || line.contains("@@PD_CWD:")) {
                 continue
             }
-            // Drop noisy standalone busybox prompts when no interactive prompt is inside a cell
             if (barePromptRegex.matches(line)) {
                 continue
             }
             linesToAppend.add(line)
         }
 
-        val displayPending = if (resolvedTrailing.contains("@@PD_DONE:") || barePromptRegex.matches(resolvedTrailing)) {
+        if (sawCwdUpdate != null) {
+            updateTarget(target) { it.copy(currentCwd = sawCwdUpdate) }
+        }
+
+        val stillWaiting = synchronized(lock) { awaitingStart.containsKey(target) }
+        val displayPending = if (
+            stillWaiting ||
+            resolvedTrailing.contains("@@PD_DONE:") ||
+            resolvedTrailing.contains("@@PD_S:") ||
+            resolvedTrailing.contains("@@PD_CWD:") ||
+            barePromptRegex.matches(resolvedTrailing)
+        ) {
             ""
         } else {
             resolvedTrailing
@@ -560,10 +583,13 @@ class TerminalController(
         }
 
         if (doneMatch != null) {
-            val (cid, code) = doneMatch
+            val (cid, code, cwdVal) = doneMatch
             synchronized(lock) {
-                echoFilters.remove(target)
+                awaitingStart.remove(target)
                 rawPending[target] = ""
+            }
+            if (cwdVal.isNotEmpty()) {
+                updateTarget(target) { it.copy(currentCwd = cwdVal) }
             }
             finishCellById(
                 target,
@@ -572,6 +598,8 @@ class TerminalController(
                 code,
                 null
             )
+        } else if (syntaxFailMsg != null && currentActive != null) {
+            finishCellById(target, currentActive, CellStatus.ERROR, 2, null)
         } else if (linesToAppend.isNotEmpty()) {
             scheduleSave()
         }
@@ -711,7 +739,8 @@ class TerminalController(
             val payload = PersistedNotebook(
                 nextCellId = idSeq.get(),
                 commandHistory = snap.commandHistory.takeLast(MAX_HISTORY),
-                cellsByTarget = trimmedCells
+                cellsByTarget = trimmedCells,
+                cwdByTarget = snap.sessions.mapValues { (_, st) -> st.currentCwd }
             )
             val tmp = File(storeFile.parentFile, storeFile.name + ".tmp")
             tmp.writeText(json.encodeToString(payload), Charsets.UTF_8)
@@ -735,8 +764,14 @@ class TerminalController(
                     } else c
                 }
             }
+            val allTargets = (restored.keys + payload.cwdByTarget.keys).toSet()
             _uiState.value = TerminalUiState(
-                sessions = restored.mapValues { (_, list) -> TerminalTargetState(cells = list) },
+                sessions = allTargets.associateWith { key ->
+                    TerminalTargetState(
+                        cells = restored[key].orEmpty(),
+                        currentCwd = payload.cwdByTarget[key].orEmpty()
+                    )
+                },
                 commandHistory = payload.commandHistory
             )
         }
@@ -744,9 +779,10 @@ class TerminalController(
 
     private fun wrapCommandWithDoneMarker(cmd: String, cellId: Long): String {
         val normalized = cmd.replace("\r\n", "\n").replace("\r", "\n").trimEnd()
-        // Keep `}; printf ...` on the same line so the shell reads the full AST before
-        // executing `cmd`; otherwise interactive stdin (e.g. Telethon login) consumes the printf line.
-        return "{\n$normalized\n}; printf '\\n@@PD_DONE:$cellId:%d@@\\n' $?\n"
+        // Both start & done markers use format placeholders (%d / %s) so PTY command echo
+        // never matches the executed marker regexes. Keeping `}; printf ...` on the same
+        // line ensures the shell parses the full AST before starting interactive stdin.
+        return "{\nprintf '@@PD_S:%d@@\\n' $cellId\n$normalized\n}; printf '\\n@@PD_DONE:%d:%d:%s@@\\n' $cellId $? \"\$PWD\"\n"
     }
 
     companion object {
@@ -757,7 +793,10 @@ class TerminalController(
         private const val MAX_PERSISTED_LINES = 400
 
         private val cursorQueryRegex = Regex("""\u001B\[6n|\[6n""")
-        private val doneMarkerRegex = Regex("""@@PD_DONE:(\d+):(-?\d+)@@""")
+        private val startMarkerRegex = Regex("""@@PD_S:(\d+)@@""")
+        private val doneMarkerRegex = Regex("""@@PD_DONE:(\d+):(-?\d+):([^@]*)@@""")
+        private val cwdOnlyMarkerRegex = Regex("""@@PD_CWD:([^@\r\n]*)@@""")
+        private val syntaxErrorRegex = Regex("""^(?:/bin/sh:|sh:|ash:|bash:).*syntax error""", RegexOption.IGNORE_CASE)
         private val barePromptRegex = Regex("""^\s*(?:/[^\s#\$]*|~)\s*[#\$]\s*$""")
     }
 }

@@ -1,5 +1,5 @@
 # Force TCP DNS queries: QEMU SLIRP UDP DNS proxy can drop packets on mobile networks.
 options use-vc attempts:3 timeout:2
-nameserver 10.0.2.3
-nameserver 8.8.8.8
 nameserver 1.1.1.1
+nameserver 8.8.8.8
+nameserver 10.0.2.3
