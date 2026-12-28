@@ -364,13 +364,6 @@ async def flush_manga_batch(
         msg_id, _ = await tg.upload_json_batch("manga", name, {"kind": "manga", "items": records})
         print(f"[tg] uploaded {len(records)} manga records in {name} (msg_id={msg_id})")
 
-    db.mark_manga_batch(records, msg_id, name or "pocketbase")
-
-    if update_cursor:
-        last_created = (batch[-1].get("attributes") or {}).get("createdAt")
-        if last_created:
-            db.set_state("manga_cursor_created_at", format_md_timestamp(last_created))
-
     if upload_covers_flag and tg is not None:
         for m, rec in zip(batch, records):
             await upload_all_covers(
@@ -384,6 +377,13 @@ async def flush_manga_batch(
                 channel_id,
                 sync_all_covers=sync_all_covers,
             )
+
+    db.mark_manga_batch(records, msg_id, name or "pocketbase")
+
+    if update_cursor:
+        last_created = (batch[-1].get("attributes") or {}).get("createdAt")
+        if last_created:
+            db.set_state("manga_cursor_created_at", format_md_timestamp(last_created))
 
 
 async def flush_chapter_batch(
