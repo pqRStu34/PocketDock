@@ -441,11 +441,6 @@ async def flush_manga_batch(
         mal_id, mal_source = mal.resolve(m)
         records.append(build_manga_record(m, stats_map.get(m["id"]), mal_id, mal_source))
 
-    if pb is not None:
-        for rec in records:
-            pb.upsert_manga(rec)
-        print(f"[pb] synced {len(records)} manga records into md_manga")
-
     msg_id = 0
     name = ""
     if upload_tg_batches and tg is not None:
@@ -454,8 +449,9 @@ async def flush_manga_batch(
         msg_id, _ = await tg.upload_json_batch("manga", name, {"kind": "manga", "items": records})
         print(f"[tg] uploaded {len(records)} manga records in {name} (msg_id={msg_id})")
 
-    if upload_covers_flag and tg is not None:
-        for m, rec in zip(batch, records):
+    synced_count = 0
+    for m, rec in zip(batch, records):
+        if upload_covers_flag and tg is not None:
             await upload_all_covers(
                 md,
                 tg,
@@ -469,13 +465,17 @@ async def flush_manga_batch(
                 one_cover_per_volume=one_cover_per_volume,
                 cover_locales=cover_locales,
             )
+        if pb is not None:
+            pb.upsert_manga(rec)
+            synced_count += 1
+        db.mark_manga_batch([rec], msg_id, name or "pocketbase")
+        if update_cursor:
+            created = (m.get("attributes") or {}).get("createdAt")
+            if created:
+                db.set_state("manga_cursor_created_at", format_md_timestamp(created))
 
-    db.mark_manga_batch(records, msg_id, name or "pocketbase")
-
-    if update_cursor:
-        last_created = (batch[-1].get("attributes") or {}).get("createdAt")
-        if last_created:
-            db.set_state("manga_cursor_created_at", format_md_timestamp(last_created))
+    if pb is not None and synced_count:
+        print(f"[pb] synced {synced_count} manga records into md_manga")
 
 
 async def flush_chapter_batch(

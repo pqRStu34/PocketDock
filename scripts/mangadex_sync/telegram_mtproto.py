@@ -124,6 +124,16 @@ class TelegramMtprotoUploader:
             await self._client.disconnect()
             self._client = None
 
+    async def _reconnect(self) -> None:
+        if self._client is None:
+            return
+        try:
+            await self._client.disconnect()
+        except Exception:
+            pass
+        await self._client.connect()
+        self._entity = await self._client.get_entity(self.channel_id)
+
     async def upload_bytes(
         self,
         data: bytes,
@@ -144,12 +154,14 @@ class TelegramMtprotoUploader:
 
         suffix = Path(filename).suffix or ".bin"
         tmp_path = None
+        max_attempts = 8
         try:
             with tempfile.NamedTemporaryFile(prefix="md_", suffix=suffix, delete=False) as tf:
                 tf.write(data)
                 tmp_path = tf.name
 
-            for attempt in range(1, 6):
+            msg = None
+            for attempt in range(1, max_attempts + 1):
                 self.limiter.wait()
                 try:
                     msg = await self._client.send_file(
@@ -159,30 +171,42 @@ class TelegramMtprotoUploader:
                         force_document=True,
                         attributes=[types.DocumentAttributeFilename(file_name=filename)],
                     )
-                    # Note: Bot API file_unique_id is generated server-side and delivered to the
-                    # Serverless bot in channel_post.document.file_unique_id. Locally in MTProto
-                    # we record document.id as a deterministic reference and msg.id for copying.
-                    doc_ref = ""
-                    try:
-                        if msg.document is not None:
-                            doc_ref = f"mtproto:{msg.document.id}"
-                    except Exception:
-                        doc_ref = ""
-                    if edit_caption_fn and doc_ref:
-                        self.limiter.wait()
-                        new_cap = edit_caption_fn(doc_ref)[:CAPTION_LIMIT]
-                        await self._client.edit_message(self._entity, msg.id, new_cap)
-                    return int(msg.id), doc_ref
+                    break
                 except errors.FloodWaitError as e:
                     delay = self.limiter.backoff(float(e.seconds), attempt=attempt, jitter_max=8.0)
                     print(f"[telegram] FloodWait {e.seconds}s; sleeping {delay:.1f}s")
                     await asyncio.sleep(delay)
                 except Exception as exc:
-                    if attempt == 5:
+                    if attempt == max_attempts:
                         raise
                     delay = self.limiter.backoff(None, attempt=attempt)
-                    print(f"[telegram] upload error ({exc}); retrying in {delay:.1f}s")
+                    print(f"[telegram] upload error ({exc}); reconnecting & retrying in {delay:.1f}s ({attempt}/{max_attempts})")
                     await asyncio.sleep(delay)
+                    try:
+                        await self._reconnect()
+                    except Exception as rec_exc:
+                        print(f"[telegram] reconnect error ({rec_exc}); will retry")
+
+            if msg is None:
+                raise RuntimeError("Failed to upload file to Telegram")
+
+            # Note: Bot API file_unique_id is generated server-side and delivered to the
+            # Serverless bot in channel_post.document.file_unique_id. Locally in MTProto
+            # we record document.id as a deterministic reference and msg.id for copying.
+            doc_ref = ""
+            try:
+                if msg.document is not None:
+                    doc_ref = f"mtproto:{msg.document.id}"
+            except Exception:
+                doc_ref = ""
+            if edit_caption_fn and doc_ref:
+                try:
+                    self.limiter.wait()
+                    new_cap = edit_caption_fn(doc_ref)[:CAPTION_LIMIT]
+                    await self._client.edit_message(self._entity, msg.id, new_cap)
+                except Exception as edit_exc:
+                    print(f"[telegram] WARN: uploaded msg_id={msg.id} but caption edit failed ({edit_exc})")
+            return int(msg.id), doc_ref
         finally:
             if tmp_path and os.path.exists(tmp_path):
                 try:
