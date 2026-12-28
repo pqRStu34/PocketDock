@@ -8,7 +8,7 @@ import hashlib
 import json
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from mal_client import MalResolver
 from mangadex_client import (
@@ -136,6 +136,69 @@ def should_skip_manga(
     return False
 
 
+def select_covers(
+    covers: List[Dict[str, str]],
+    *,
+    original_language: str = "",
+    one_cover_per_volume: bool = True,
+    cover_locales: Optional[List[str]] = None,
+    is_already_synced: Any = None,
+) -> List[Dict[str, str]]:
+    """Deduplicate cover list without losing already-uploaded volumes.
+
+    When one_cover_per_volume is True (default), picks exactly 1 cover per volume:
+    already-synced cover first (avoids re-uploading after switching modes),
+    then explicit cover_locales order, then manga original_language, then 'en'.
+    """
+    unique: List[Dict[str, str]] = []
+    seen_ids: set[str] = set()
+    for cov in covers:
+        cid = cov.get("cover_id") or ""
+        fn = cov.get("filename") or ""
+        if not cid or not fn or cid in seen_ids:
+            continue
+        seen_ids.add(cid)
+        unique.append(cov)
+
+    if not unique:
+        return []
+
+    wanted_locales = [loc.strip().lower() for loc in (cover_locales or []) if loc and loc.strip()]
+    orig = (original_language or "").strip().lower()
+
+    if not one_cover_per_volume:
+        if not wanted_locales:
+            return unique
+        filtered = [c for c in unique if (c.get("locale") or "").strip().lower() in wanted_locales]
+        return filtered or unique
+
+    def rank(cov: Dict[str, str], idx: int) -> Tuple[int, int, int]:
+        cid = cov.get("cover_id") or ""
+        synced = bool(is_already_synced and is_already_synced(cid))
+        loc = (cov.get("locale") or "").strip().lower()
+        if synced:
+            return (0, 0, idx)
+        if loc in wanted_locales:
+            return (1, wanted_locales.index(loc), idx)
+        if orig and loc == orig:
+            return (2, 0, idx)
+        if loc == "en":
+            return (3, 0, idx)
+        return (4, 0, idx)
+
+    groups: Dict[str, List[Tuple[int, Dict[str, str]]]] = {}
+    for idx, cov in enumerate(unique):
+        vol_key = (cov.get("volume") or "").strip().lower()
+        groups.setdefault(vol_key, []).append((idx, cov))
+
+    picked: List[Tuple[int, Dict[str, str]]] = []
+    for entries in groups.values():
+        best_idx, best_cov = min(entries, key=lambda pair: rank(pair[1], pair[0]))
+        picked.append((best_idx, best_cov))
+    picked.sort(key=lambda pair: pair[0])
+    return [cov for _, cov in picked]
+
+
 async def upload_all_covers(
     md: MangaDexClient,
     tg: TelegramMtprotoUploader,
@@ -147,31 +210,53 @@ async def upload_all_covers(
     channel_id: int,
     *,
     sync_all_covers: bool = True,
+    one_cover_per_volume: bool = True,
+    cover_locales: Optional[List[str]] = None,
 ) -> None:
     manga_id = manga_obj["id"]
-    covers: List[Dict[str, str]] = []
+    orig_lang = str((manga_obj.get("attributes") or {}).get("originalLanguage") or "")
+    raw_covers: List[Dict[str, str]] = []
     if sync_all_covers:
-        covers = md.fetch_manga_covers(manga_id)
-    if not covers:
+        raw_covers = md.fetch_manga_covers(manga_id)
+    if not raw_covers:
         main_cov = extract_cover_info(manga_obj)
         if main_cov:
-            covers = [main_cov]
+            raw_covers = [main_cov]
+    if not raw_covers:
+        return
+
+    pb_cache: Dict[str, Optional[Dict[str, Any]]] = {}
+
+    def _already_synced(cov_id: str) -> bool:
+        if db.has_cover(cov_id):
+            return True
+        if pb is not None:
+            if cov_id not in pb_cache:
+                pb_cache[cov_id] = pb.get_cover(cov_id)
+            return pb_cache[cov_id] is not None
+        return False
+
+    covers = select_covers(
+        raw_covers,
+        original_language=orig_lang,
+        one_cover_per_volume=one_cover_per_volume,
+        cover_locales=cover_locales,
+        is_already_synced=_already_synced,
+    )
     if not covers:
         return
 
-    seen_cover_ids: set[str] = set()
     total = len(covers)
     for idx, cov in enumerate(covers, start=1):
         cov_id = cov.get("cover_id") or ""
         filename = cov.get("filename") or ""
-        if not cov_id or not filename or cov_id in seen_cover_ids:
+        if not cov_id or not filename:
             continue
-        seen_cover_ids.add(cov_id)
 
         if db.has_cover(cov_id):
             continue
         if pb is not None:
-            existing_pb = pb.get_cover(cov_id)
+            existing_pb = pb_cache[cov_id] if cov_id in pb_cache else pb.get_cover(cov_id)
             if existing_pb:
                 db.mark_cover(
                     cov_id,
@@ -224,7 +309,10 @@ async def upload_all_covers(
                     "tg_doc_id": doc_ref,
                 }
             )
-        print(f"[tg] uploaded cover {idx}/{total} for {manga_id} vol={volume or '-'} (msg_id={msg_id})")
+        print(
+            f"[tg] uploaded cover {idx}/{total} for {manga_id} "
+            f"vol={volume or '-'} locale={locale or '-'} (msg_id={msg_id})"
+        )
 
 
 async def upload_chapter_pages(
@@ -337,6 +425,8 @@ async def flush_manga_batch(
     *,
     upload_covers_flag: bool,
     sync_all_covers: bool,
+    one_cover_per_volume: bool = True,
+    cover_locales: Optional[List[str]] = None,
     upload_tg_batches: bool,
     edit_caption: bool,
     channel_id: int,
@@ -376,6 +466,8 @@ async def flush_manga_batch(
                 edit_caption,
                 channel_id,
                 sync_all_covers=sync_all_covers,
+                one_cover_per_volume=one_cover_per_volume,
+                cover_locales=cover_locales,
             )
 
     db.mark_manga_batch(records, msg_id, name or "pocketbase")
@@ -505,6 +597,8 @@ async def run_sync(args: argparse.Namespace, cfg: Dict[str, Any]) -> None:
 
         upload_covers_flag = bool(cfg.get("upload_covers", True))
         sync_all_covers = bool(cfg.get("sync_all_covers", True))
+        one_cover_per_volume = bool(cfg.get("one_cover_per_volume", True))
+        cover_locales = list(cfg.get("cover_locales") or [])
         upload_pages_flag = bool(cfg.get("upload_pages", False))
         upload_tg_batches = bool(cfg.get("telegram_upload_json_batches", False))
         need_tg = upload_covers_flag or upload_pages_flag or upload_tg_batches
@@ -572,6 +666,8 @@ async def run_sync(args: argparse.Namespace, cfg: Dict[str, Any]) -> None:
                                 md, mal, tg, db, pb, buf,
                                 upload_covers_flag=upload_covers_flag,
                                 sync_all_covers=sync_all_covers,
+                                one_cover_per_volume=one_cover_per_volume,
+                                cover_locales=cover_locales,
                                 upload_tg_batches=upload_tg_batches,
                                 edit_caption=edit_caption,
                                 channel_id=channel_id,
@@ -585,6 +681,8 @@ async def run_sync(args: argparse.Namespace, cfg: Dict[str, Any]) -> None:
                             md, mal, tg, db, pb, buf,
                             upload_covers_flag=upload_covers_flag,
                             sync_all_covers=sync_all_covers,
+                            one_cover_per_volume=one_cover_per_volume,
+                            cover_locales=cover_locales,
                             upload_tg_batches=upload_tg_batches,
                             edit_caption=edit_caption,
                             channel_id=channel_id,
@@ -604,6 +702,8 @@ async def run_sync(args: argparse.Namespace, cfg: Dict[str, Any]) -> None:
                     md, mal, tg, db, pb, [m],
                     upload_covers_flag=upload_covers_flag,
                     sync_all_covers=sync_all_covers,
+                    one_cover_per_volume=one_cover_per_volume,
+                    cover_locales=cover_locales,
                     upload_tg_batches=upload_tg_batches,
                     edit_caption=edit_caption,
                     channel_id=channel_id,

@@ -12,6 +12,8 @@
   "pocketbase_password": "",
   "upload_covers": true,
   "sync_all_covers": true,
+  "one_cover_per_volume": true,
+  "cover_locales": [],
   "upload_pages": false,
   "edit_page_captions": false,
   "quality": "data",

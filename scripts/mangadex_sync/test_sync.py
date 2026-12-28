@@ -48,7 +48,7 @@ from mal_client import MalResolver
 from mangadex_client import MangaDexBlockedError, MangaDexClient, extract_primary_title
 from pocketbase_sync import PocketBaseClient, pb_record_id
 from rate_limiter import RateLimiter
-from sync import resolve_statuses, resolve_year_range, should_skip_manga
+from sync import resolve_statuses, resolve_year_range, select_covers, should_skip_manga
 from sync_db import SyncDB, make_md_page_id
 from telegram_mtproto import (
     CAPTION_LIMIT,
@@ -500,6 +500,38 @@ class TestYearlyBatchAndAllCovers(unittest.TestCase):
         self.assertEqual(client.fetch_tags(), [{"id": "t1"}])
         self.assertEqual(client.download_bytes("https://uploads.mangadex.org/covers/x/y.jpg"), b"jpeg-bytes")
         self.assertEqual(sess.get.call_count, 4)
+
+    def test_select_covers_one_per_volume_and_preserves_synced(self) -> None:
+        raw = [
+            {"cover_id": "v1-es", "filename": "a.jpg", "volume": "1", "locale": "es"},
+            {"cover_id": "v1-ja", "filename": "b.jpg", "volume": "1", "locale": "ja"},
+            {"cover_id": "v1-en", "filename": "c.jpg", "volume": "1", "locale": "en"},
+            {"cover_id": "v2-es", "filename": "d.jpg", "volume": "2", "locale": "es"},
+            {"cover_id": "v2-ja", "filename": "e.jpg", "volume": "2", "locale": "ja"},
+            {"cover_id": "v3-en", "filename": "f.jpg", "volume": "3", "locale": "en"},
+            {"cover_id": "v3-ko", "filename": "g.jpg", "volume": "3", "locale": "ko"},
+        ]
+        # Default: 1 per volume preferring original_language='ja', then 'en'.
+        picked = select_covers(raw, original_language="ja", one_cover_per_volume=True)
+        self.assertEqual([c["cover_id"] for c in picked], ["v1-ja", "v2-ja", "v3-en"])
+
+        # Preserves already-uploaded non-ja cover so switching modes does not re-upload vol 1.
+        kept = select_covers(
+            raw,
+            original_language="ja",
+            one_cover_per_volume=True,
+            is_already_synced=lambda cid: cid == "v1-es",
+        )
+        self.assertEqual([c["cover_id"] for c in kept], ["v1-es", "v2-ja", "v3-en"])
+
+        # Explicit cover_locales with one_cover_per_volume=False filters cleanly.
+        filtered = select_covers(
+            raw,
+            original_language="ja",
+            one_cover_per_volume=False,
+            cover_locales=["en"],
+        )
+        self.assertEqual([c["cover_id"] for c in filtered], ["v1-en", "v3-en"])
 
 
 if __name__ == "__main__":
