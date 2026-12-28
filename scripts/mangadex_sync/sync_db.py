@@ -37,6 +37,7 @@ CREATE TABLE IF NOT EXISTS mal_cache (
 CREATE TABLE IF NOT EXISTS sent_manga (
     manga_id TEXT PRIMARY KEY,
     mal_id INTEGER,
+    status TEXT,
     updated_at_md TEXT,
     tg_msg_id INTEGER,
     batch_name TEXT,
@@ -96,6 +97,21 @@ class SyncDB:
         self.conn = sqlite3.connect(self.path, timeout=30.0)
         self.conn.row_factory = sqlite3.Row
         self.conn.executescript(SCHEMA_SQL)
+        self._migrate_schema()
+        self.conn.commit()
+
+    def _migrate_schema(self) -> None:
+        cols = {
+            row["name"]
+            for row in self.conn.execute("PRAGMA table_info(sent_manga)").fetchall()
+        }
+        if "status" not in cols:
+            self.conn.execute("ALTER TABLE sent_manga ADD COLUMN status TEXT")
+
+    def reset_all(self) -> None:
+        """Clear sync/dedup checkpoint tables while keeping rate_state cooldowns intact."""
+        for tbl in ("sync_state", "mal_cache", "sent_manga", "sent_chapters", "sent_covers", "sent_pages"):
+            self.conn.execute(f"DELETE FROM {tbl}")
         self.conn.commit()
 
     def close(self) -> None:
@@ -164,26 +180,39 @@ class SyncDB:
 
     def is_manga_synced(self, manga_id: str, updated_at_md: Optional[str]) -> bool:
         row = self.conn.execute(
-            "SELECT updated_at_md FROM sent_manga WHERE manga_id = ?",
+            "SELECT status, updated_at_md FROM sent_manga WHERE manga_id = ?",
             (manga_id,),
         ).fetchone()
-        return bool(row and updated_at_md and row["updated_at_md"] == updated_at_md)
+        if not row:
+            return False
+        if (row["status"] or "").strip().lower() == "completed":
+            return True
+        return bool(updated_at_md and row["updated_at_md"] == updated_at_md)
 
     def mark_manga_batch(self, items: List[Dict[str, Any]], tg_msg_id: int, batch_name: str) -> None:
         now = int(time.time())
         self.conn.executemany(
             """
-            INSERT INTO sent_manga(manga_id, mal_id, updated_at_md, tg_msg_id, batch_name, synced_at)
-            VALUES (?, ?, ?, ?, ?, ?)
+            INSERT INTO sent_manga(manga_id, mal_id, status, updated_at_md, tg_msg_id, batch_name, synced_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(manga_id) DO UPDATE SET
                 mal_id=excluded.mal_id,
+                status=COALESCE(NULLIF(excluded.status, ''), sent_manga.status),
                 updated_at_md=excluded.updated_at_md,
                 tg_msg_id=excluded.tg_msg_id,
                 batch_name=excluded.batch_name,
                 synced_at=excluded.synced_at
             """,
             [
-                (it["id"], it.get("mal_id"), it.get("updated_at"), tg_msg_id, batch_name, now)
+                (
+                    it["id"],
+                    it.get("mal_id"),
+                    it.get("status") or "",
+                    it.get("updated_at"),
+                    tg_msg_id,
+                    batch_name,
+                    now,
+                )
                 for it in items
             ],
         )

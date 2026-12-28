@@ -104,7 +104,39 @@ async def upload_tags_batch(
         print(f"[tg] uploaded {len(items)} tags in {name} (msg_id={msg_id})")
 
 
-async def upload_cover(
+def should_skip_manga(
+    manga_obj: Dict[str, Any],
+    db: SyncDB,
+    pb: Optional[PocketBaseClient],
+) -> bool:
+    """Skip completed manga unconditionally and unchanged manga across state.db + PocketBase."""
+    mid = manga_obj["id"]
+    updated = (manga_obj.get("attributes") or {}).get("updatedAt")
+    if db.is_manga_synced(mid, updated):
+        return True
+    if pb is not None:
+        pb_state = pb.get_manga_state(mid)
+        if pb_state:
+            pb_status = (pb_state.get("status") or "").strip().lower()
+            pb_updated = pb_state.get("updated_at_md") or ""
+            if pb_status == "completed" or (updated and pb_updated == updated):
+                db.mark_manga_batch(
+                    [
+                        {
+                            "id": mid,
+                            "mal_id": pb_state.get("mal_id"),
+                            "status": pb_state.get("status") or "",
+                            "updated_at": pb_updated,
+                        }
+                    ],
+                    0,
+                    "pocketbase-backfill",
+                )
+                return True
+    return False
+
+
+async def upload_all_covers(
     md: MangaDexClient,
     tg: TelegramMtprotoUploader,
     db: SyncDB,
@@ -113,48 +145,86 @@ async def upload_cover(
     mal_id: Optional[int],
     edit_caption: bool,
     channel_id: int,
+    *,
+    sync_all_covers: bool = True,
 ) -> None:
-    cov = extract_cover_info(manga_obj)
-    if not cov or not cov["cover_id"] or db.has_cover(cov["cover_id"]):
-        return
     manga_id = manga_obj["id"]
-    url = md.cover_url(manga_id, cov["filename"])
-    img_bytes = md.download_bytes(url)
-    cap = build_cover_caption(
-        cover_id=cov["cover_id"],
-        manga_id=manga_id,
-        mal_id=mal_id,
-        filename=cov["filename"],
-        volume=cov["volume"],
-    )
-    edit_fn = None
-    if edit_caption:
-        edit_fn = lambda doc_ref: build_cover_caption(
-            cover_id=cov["cover_id"],
+    covers: List[Dict[str, str]] = []
+    if sync_all_covers:
+        covers = md.fetch_manga_covers(manga_id)
+    if not covers:
+        main_cov = extract_cover_info(manga_obj)
+        if main_cov:
+            covers = [main_cov]
+    if not covers:
+        return
+
+    seen_cover_ids: set[str] = set()
+    total = len(covers)
+    for idx, cov in enumerate(covers, start=1):
+        cov_id = cov.get("cover_id") or ""
+        filename = cov.get("filename") or ""
+        if not cov_id or not filename or cov_id in seen_cover_ids:
+            continue
+        seen_cover_ids.add(cov_id)
+
+        if db.has_cover(cov_id):
+            continue
+        if pb is not None:
+            existing_pb = pb.get_cover(cov_id)
+            if existing_pb:
+                db.mark_cover(
+                    cov_id,
+                    manga_id,
+                    str(existing_pb.get("filename") or filename),
+                    int(existing_pb.get("tg_msg_id") or 0),
+                    str(existing_pb.get("tg_doc_id") or ""),
+                )
+                print(f"[pb] cover {idx}/{total} already stored, skipping upload ({cov_id})")
+                continue
+
+        url = md.cover_url(manga_id, filename)
+        img_bytes = md.download_bytes(url)
+        volume = cov.get("volume") or ""
+        locale = cov.get("locale") or ""
+        description = cov.get("description") or ""
+        cap = build_cover_caption(
+            cover_id=cov_id,
             manga_id=manga_id,
             mal_id=mal_id,
-            filename=cov["filename"],
-            volume=cov["volume"],
-            tg_file_unique_id=doc_ref,
+            filename=filename,
+            volume=volume,
         )
-    msg_id, doc_ref = await tg.upload_bytes(
-        img_bytes, filename=f"cover_{cov['filename']}", caption=cap, edit_caption_fn=edit_fn
-    )
-    db.mark_cover(cov["cover_id"], manga_id, cov["filename"], msg_id, doc_ref)
-    if pb is not None:
-        pb.upsert_cover(
-            {
-                "cover_id": cov["cover_id"],
-                "manga_id": manga_id,
-                "mal_id": mal_id,
-                "volume": cov["volume"],
-                "filename": cov["filename"],
-                "tg_channel_id": channel_id,
-                "tg_msg_id": msg_id,
-                "tg_doc_id": doc_ref,
-            }
+        edit_fn = None
+        if edit_caption:
+            edit_fn = lambda doc_ref, _cid=cov_id, _fn=filename, _v=volume: build_cover_caption(
+                cover_id=_cid,
+                manga_id=manga_id,
+                mal_id=mal_id,
+                filename=_fn,
+                volume=_v,
+                tg_file_unique_id=doc_ref,
+            )
+        msg_id, doc_ref = await tg.upload_bytes(
+            img_bytes, filename=f"cover_{filename}", caption=cap, edit_caption_fn=edit_fn
         )
-    print(f"[tg] uploaded cover for {manga_id} (msg_id={msg_id})")
+        db.mark_cover(cov_id, manga_id, filename, msg_id, doc_ref)
+        if pb is not None:
+            pb.upsert_cover(
+                {
+                    "cover_id": cov_id,
+                    "manga_id": manga_id,
+                    "mal_id": mal_id,
+                    "volume": volume,
+                    "locale": locale,
+                    "description": description,
+                    "filename": filename,
+                    "tg_channel_id": channel_id,
+                    "tg_msg_id": msg_id,
+                    "tg_doc_id": doc_ref,
+                }
+            )
+        print(f"[tg] uploaded cover {idx}/{total} for {manga_id} vol={volume or '-'} (msg_id={msg_id})")
 
 
 async def upload_chapter_pages(
@@ -266,9 +336,11 @@ async def flush_manga_batch(
     batch: List[Dict[str, Any]],
     *,
     upload_covers_flag: bool,
+    sync_all_covers: bool,
     upload_tg_batches: bool,
     edit_caption: bool,
     channel_id: int,
+    update_cursor: bool = True,
 ) -> None:
     if not batch:
         return
@@ -294,13 +366,24 @@ async def flush_manga_batch(
 
     db.mark_manga_batch(records, msg_id, name or "pocketbase")
 
-    last_created = (batch[-1].get("attributes") or {}).get("createdAt")
-    if last_created:
-        db.set_state("manga_cursor_created_at", format_md_timestamp(last_created))
+    if update_cursor:
+        last_created = (batch[-1].get("attributes") or {}).get("createdAt")
+        if last_created:
+            db.set_state("manga_cursor_created_at", format_md_timestamp(last_created))
 
     if upload_covers_flag and tg is not None:
         for m, rec in zip(batch, records):
-            await upload_cover(md, tg, db, pb, m, rec["mal_id"], edit_caption, channel_id)
+            await upload_all_covers(
+                md,
+                tg,
+                db,
+                pb,
+                m,
+                rec["mal_id"],
+                edit_caption,
+                channel_id,
+                sync_all_covers=sync_all_covers,
+            )
 
 
 async def flush_chapter_batch(
@@ -328,11 +411,58 @@ async def flush_chapter_batch(
     db.mark_chapter_batch(ch_buf, msg_id, name or "pocketbase")
 
 
+def resolve_year_range(args: argparse.Namespace, cfg: Dict[str, Any]) -> Optional[List[int]]:
+    y_from = args.year_from if args.year_from is not None else cfg.get("year_from")
+    y_to = args.year_to if args.year_to is not None else cfg.get("year_to")
+    if y_from is None and y_to is None:
+        return None
+    if y_from is None:
+        y_from = int(y_to)
+    if y_to is None:
+        y_to = int(y_from)
+    y_from, y_to = int(y_from), int(y_to)
+    if y_from > y_to:
+        raise SystemExit(f"year_from ({y_from}) cannot be greater than year_to ({y_to})")
+    return list(range(y_from, y_to + 1))
+
+
+def resolve_statuses(args: argparse.Namespace, cfg: Dict[str, Any]) -> List[str]:
+    if args.status:
+        return [s.strip().lower() for s in args.status.split(",") if s.strip()]
+    raw = cfg.get("statuses")
+    if not raw:
+        return []
+    return [str(s).strip().lower() for s in raw if str(s).strip()]
+
+
 async def run_sync(args: argparse.Namespace, cfg: Dict[str, Any]) -> None:
     db = SyncDB(cfg.get("db_path", "state.db"))
     try:
         if args.mode == "status":
             print(json.dumps(db.summary(), indent=2))
+            return
+
+        if args.mode == "reset-db":
+            if not args.yes:
+                raise SystemExit(
+                    "Refusing to wipe PocketBase md_* collections and state.db without --yes. "
+                    "Run: python3 sync.py --mode reset-db --yes"
+                )
+            if cfg.get("pocketbase_enabled", True):
+                pb_reset = PocketBaseClient(
+                    base_url=str(cfg.get("pocketbase_url", "http://127.0.0.1:8090")),
+                    email=str(cfg.get("pocketbase_email", "")),
+                    password=str(cfg.get("pocketbase_password", "")),
+                )
+                pb_reset.authenticate()
+                recreated = pb_reset.reset_collections()
+                print(f"[pb] reset & recreated collections: {', '.join(recreated)}")
+            db.reset_all()
+            session_name = str(cfg.get("telegram_session_name", "mangadex_uploader"))
+            print(
+                f"[db] cleared local checkpoint tables in {db.path} "
+                f"(kept config.json and {session_name}.session untouched)"
+            )
             return
 
         rl = cfg.get("rate_limits") or {}
@@ -374,6 +504,7 @@ async def run_sync(args: argparse.Namespace, cfg: Dict[str, Any]) -> None:
                 print("[pb] connected (all md_* collections ready)")
 
         upload_covers_flag = bool(cfg.get("upload_covers", True))
+        sync_all_covers = bool(cfg.get("sync_all_covers", True))
         upload_pages_flag = bool(cfg.get("upload_pages", False))
         upload_tg_batches = bool(cfg.get("telegram_upload_json_batches", False))
         need_tg = upload_covers_flag or upload_pages_flag or upload_tg_batches
@@ -398,43 +529,72 @@ async def run_sync(args: argparse.Namespace, cfg: Dict[str, Any]) -> None:
             quality = str(cfg.get("quality", "data"))
             langs = [args.lang] if args.lang else list(cfg.get("translated_languages") or ["en"])
             ratings = list(cfg.get("content_ratings") or ["safe", "suggestive", "erotica", "pornographic"])
+            statuses = resolve_statuses(args, cfg)
+            years = resolve_year_range(args, cfg)
 
             if args.mode in ("test", "metadata"):
                 if not db.get_state("tags_synced"):
                     await upload_tags_batch(md, tg, db, pb, upload_tg_batches=upload_tg_batches)
                     db.set_state("tags_synced", "1")
 
-                cursor = None if args.mode == "test" else db.get_state("manga_cursor_created_at")
                 limit_total = args.limit if args.limit is not None else (3 if args.mode == "test" else None)
+                only_lang = langs if cfg.get("only_manga_with_lang", True) else None
+                year_slices: List[Optional[int]] = years if years is not None else [None]
+                using_years = years is not None
 
+                processed = 0
+                skipped = 0
                 buf: List[Dict[str, Any]] = []
-                for m in md.iter_manga(
-                    content_ratings=ratings,
-                    available_translated_languages=langs if cfg.get("only_manga_with_lang", True) else None,
-                    created_at_since=cursor,
-                    limit_total=limit_total,
-                ):
-                    updated = (m.get("attributes") or {}).get("updatedAt")
-                    if args.mode != "test" and db.is_manga_synced(m["id"], updated):
-                        continue
-                    buf.append(m)
-                    if len(buf) >= manga_batch_size:
+
+                for yr in year_slices:
+                    if limit_total is not None and processed >= limit_total:
+                        break
+                    cursor = None if (args.mode == "test" or using_years) else db.get_state("manga_cursor_created_at")
+                    label = str(yr) if yr is not None else "all"
+                    print(
+                        f"[sync] querying publication year={label} "
+                        f"statuses={statuses or ['all']} langs={langs}"
+                    )
+                    for m in md.iter_manga(
+                        content_ratings=ratings,
+                        available_translated_languages=only_lang,
+                        year=yr,
+                        statuses=statuses or None,
+                        created_at_since=cursor,
+                    ):
+                        if should_skip_manga(m, db, pb):
+                            skipped += 1
+                            continue
+                        buf.append(m)
+                        processed += 1
+                        if len(buf) >= manga_batch_size:
+                            await flush_manga_batch(
+                                md, mal, tg, db, pb, buf,
+                                upload_covers_flag=upload_covers_flag,
+                                sync_all_covers=sync_all_covers,
+                                upload_tg_batches=upload_tg_batches,
+                                edit_caption=edit_caption,
+                                channel_id=channel_id,
+                                update_cursor=(not using_years),
+                            )
+                            buf.clear()
+                        if limit_total is not None and processed >= limit_total:
+                            break
+                    if buf:
                         await flush_manga_batch(
                             md, mal, tg, db, pb, buf,
                             upload_covers_flag=upload_covers_flag,
+                            sync_all_covers=sync_all_covers,
                             upload_tg_batches=upload_tg_batches,
                             edit_caption=edit_caption,
                             channel_id=channel_id,
+                            update_cursor=(not using_years),
                         )
                         buf.clear()
-                if buf:
-                    await flush_manga_batch(
-                        md, mal, tg, db, pb, buf,
-                        upload_covers_flag=upload_covers_flag,
-                        upload_tg_batches=upload_tg_batches,
-                        edit_caption=edit_caption,
-                        channel_id=channel_id,
-                    )
+                    if using_years:
+                        print(f"[sync] finished year={label} (synced={processed}, skipped={skipped})")
+
+                print(f"[sync] done (synced={processed}, skipped_already_done={skipped})")
 
             elif args.mode == "manga":
                 if not args.id:
@@ -443,9 +603,11 @@ async def run_sync(args: argparse.Namespace, cfg: Dict[str, Any]) -> None:
                 await flush_manga_batch(
                     md, mal, tg, db, pb, [m],
                     upload_covers_flag=upload_covers_flag,
+                    sync_all_covers=sync_all_covers,
                     upload_tg_batches=upload_tg_batches,
                     edit_caption=edit_caption,
                     channel_id=channel_id,
+                    update_cursor=False,
                 )
                 mal_id, _ = mal.resolve(m)
                 ch_buf: List[Dict[str, Any]] = []
@@ -488,10 +650,18 @@ async def run_sync(args: argparse.Namespace, cfg: Dict[str, Any]) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description="MangaDex -> PocketBase + Telegram MTProto sync")
     parser.add_argument("--config", default="config.json", help="Path to config.json")
-    parser.add_argument("--mode", choices=["test", "metadata", "manga", "status"], default="test")
+    parser.add_argument(
+        "--mode",
+        choices=["test", "metadata", "manga", "status", "reset-db"],
+        default="test",
+    )
     parser.add_argument("--id", help="MangaDex manga UUID for --mode manga")
-    parser.add_argument("--limit", type=int, default=None, help="Optional cap on number of manga fetched")
+    parser.add_argument("--limit", type=int, default=None, help="Optional cap on number of manga synced")
     parser.add_argument("--lang", default=None, help="Override translated language (default from config.json, e.g. en)")
+    parser.add_argument("--year-from", type=int, default=None, help="Start publication year (overrides config.json)")
+    parser.add_argument("--year-to", type=int, default=None, help="End publication year (overrides config.json)")
+    parser.add_argument("--status", default=None, help="Comma-separated statuses e.g. completed,ongoing")
+    parser.add_argument("--yes", action="store_true", help="Confirm destructive action for --mode reset-db")
     args = parser.parse_args()
     cfg = load_config(args.config)
     asyncio.run(run_sync(args, cfg))

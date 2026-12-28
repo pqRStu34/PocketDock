@@ -147,6 +147,8 @@ class MangaDexClient:
         *,
         content_ratings: Optional[List[str]] = None,
         available_translated_languages: Optional[List[str]] = None,
+        year: Optional[int] = None,
+        statuses: Optional[List[str]] = None,
         created_at_since: Optional[str] = None,
         limit_total: Optional[int] = None,
         includes: Tuple[str, ...] = ("author", "artist", "cover_art", "manga"),
@@ -157,6 +159,7 @@ class MangaDexClient:
         yielded = 0
         ratings = content_ratings or ["safe", "suggestive", "erotica", "pornographic"]
         langs = available_translated_languages or []
+        status_list = [s.strip().lower() for s in (statuses or []) if s and s.strip()]
 
         while True:
             offset = 0
@@ -186,6 +189,10 @@ class MangaDexClient:
                     params.append(("contentRating[]", rating))
                 for lang in langs:
                     params.append(("availableTranslatedLanguage[]", lang))
+                if year is not None:
+                    params.append(("year", int(year)))
+                for st in status_list:
+                    params.append(("status[]", st))
                 if cursor:
                     params.append(("createdAtSince", cursor))
 
@@ -235,6 +242,42 @@ class MangaDexClient:
             ("includes[]", "manga"),
         ]
         return self._get(f"{MANGADEX_API}/manga/{manga_id}", params=params)["data"]
+
+    def fetch_manga_covers(self, manga_id: str) -> List[Dict[str, str]]:
+        """Fetch ALL cover art entries (every volume / locale) for a manga series."""
+        covers: List[Dict[str, str]] = []
+        offset = 0
+        while True:
+            params: List[Tuple[str, Any]] = [
+                ("manga[]", manga_id),
+                ("limit", 100),
+                ("offset", offset),
+                ("order[volume]", "asc"),
+                ("order[createdAt]", "asc"),
+            ]
+            payload = self._get(f"{MANGADEX_API}/cover", params=params)
+            items = list(payload.get("data") or [])
+            if not items:
+                break
+            for item in items:
+                attrs = item.get("attributes") or {}
+                filename = attrs.get("fileName")
+                if not filename:
+                    continue
+                covers.append(
+                    {
+                        "cover_id": str(item.get("id", "")),
+                        "filename": str(filename),
+                        "volume": str(attrs.get("volume") or ""),
+                        "locale": str(attrs.get("locale") or ""),
+                        "description": str(attrs.get("description") or ""),
+                    }
+                )
+            total = int(payload.get("total") or 0)
+            offset += len(items)
+            if offset >= total or len(items) < 100:
+                break
+        return covers
 
     def fetch_statistics_batch(self, manga_ids: Iterable[str]) -> Dict[str, Any]:
         ids = [i for i in manga_ids if i]

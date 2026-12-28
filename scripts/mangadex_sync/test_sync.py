@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import sys
 import tempfile
 import unittest
@@ -31,6 +32,7 @@ from mal_client import MalResolver
 from mangadex_client import MangaDexBlockedError, MangaDexClient, extract_primary_title
 from pocketbase_sync import PocketBaseClient, pb_record_id
 from rate_limiter import RateLimiter
+from sync import resolve_statuses, resolve_year_range, should_skip_manga
 from sync_db import SyncDB, make_md_page_id
 from telegram_mtproto import (
     CAPTION_LIMIT,
@@ -284,6 +286,161 @@ class TestPocketBaseClient(unittest.TestCase):
         rid2 = pb.upsert_manga({"id": "m1", "title": "Test2", "mal_id": 123, "raw_json": {"ok": True}})
         self.assertEqual(rid1, rid2)
         self.assertEqual(rid1, pb_record_id("m1"))
+
+    def test_cover_manga_lookup_and_reset_collections(self) -> None:
+        sess = MagicMock()
+        auth_resp = MagicMock(status_code=200)
+        auth_resp.json.return_value = {"token": "tok_abc"}
+        sess.post.return_value = auth_resp
+
+        cov_found = MagicMock(status_code=200)
+        cov_found.json.return_value = {"id": "abc", "cover_id": "cv-1", "tg_msg_id": 99, "tg_doc_id": "mtproto:1"}
+        not_found = MagicMock(status_code=404, text="not found")
+        manga_found = MagicMock(status_code=200)
+        manga_found.json.return_value = {"status": "completed", "updated_at_md": "2020-01-01T00:00:00", "mal_id": 55}
+        deleted = MagicMock(status_code=204, text="")
+        created = MagicMock(status_code=200, text="{}")
+
+        sess.request.side_effect = [
+            cov_found,
+            not_found,
+            manga_found,
+            deleted, not_found, deleted, deleted, deleted,  # 5 deletes
+            created, created, created, created, created,      # 5 recreates
+        ]
+
+        pb = PocketBaseClient("http://127.0.0.1:8090", "admin@example.com", "pw", session=sess)
+        self.assertTrue(pb.has_cover("cv-1"))
+        self.assertFalse(pb.has_cover("cv-missing"))
+        state = pb.get_manga_state("m-done")
+        self.assertEqual(state, {"status": "completed", "updated_at_md": "2020-01-01T00:00:00", "mal_id": 55})
+
+        recreated = pb.reset_collections()
+        self.assertEqual(recreated, ["md_tags", "md_manga", "md_covers", "md_chapters", "md_pages"])
+
+
+class TestYearlyBatchAndAllCovers(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db_path = os.path.join(self.tmp.name, "state.db")
+        self.db = SyncDB(self.db_path)
+        clock = FakeClock()
+        self.lim = RateLimiter(self.db, "md", 0.0, clock=clock, sleeper=clock.sleep)
+
+    def tearDown(self) -> None:
+        self.db.close()
+        self.tmp.cleanup()
+
+    def test_completed_manga_never_resends_and_reset_preserves_rate_state(self) -> None:
+        self.db.set_next_allowed_at("telegram", 9999.0)
+        self.db.mark_manga_batch(
+            [{"id": "m-done", "mal_id": 1, "status": "completed", "updated_at": "2020-01-01T00:00:00+00:00"}],
+            tg_msg_id=10,
+            batch_name="pb",
+        )
+        self.db.mark_manga_batch(
+            [{"id": "m-ong", "mal_id": 2, "status": "ongoing", "updated_at": "2020-01-01T00:00:00+00:00"}],
+            tg_msg_id=11,
+            batch_name="pb",
+        )
+        # Completed skips even if updatedAt changed; ongoing re-syncs when updatedAt changes.
+        self.assertTrue(self.db.is_manga_synced("m-done", "2026-12-01T00:00:00+00:00"))
+        self.assertFalse(self.db.is_manga_synced("m-ong", "2026-12-01T00:00:00+00:00"))
+        self.assertTrue(self.db.is_manga_synced("m-ong", "2020-01-01T00:00:00+00:00"))
+
+        self.db.reset_all()
+        self.assertEqual(self.db.summary()["counts"]["sent_manga"], 0)
+        self.assertEqual(self.db.get_next_allowed_at("telegram"), 9999.0)
+
+    def test_legacy_db_migration_adds_status_column(self) -> None:
+        legacy_path = os.path.join(self.tmp.name, "legacy.db")
+        conn = sqlite3.connect(legacy_path)
+        conn.execute(
+            """
+            CREATE TABLE sent_manga (
+                manga_id TEXT PRIMARY KEY,
+                mal_id INTEGER,
+                updated_at_md TEXT,
+                tg_msg_id INTEGER,
+                batch_name TEXT,
+                synced_at INTEGER NOT NULL
+            )
+            """
+        )
+        conn.commit()
+        conn.close()
+
+        migrated = SyncDB(legacy_path)
+        try:
+            cols = [r["name"] for r in migrated.conn.execute("PRAGMA table_info(sent_manga)").fetchall()]
+            self.assertIn("status", cols)
+        finally:
+            migrated.close()
+
+    def test_fetch_manga_covers_paginates_all_covers(self) -> None:
+        sess = MagicMock()
+        sess.headers = {}
+        page1_items = [
+            {"id": f"c{i}", "attributes": {"fileName": f"f{i}.jpg", "volume": str(i), "locale": "ja", "description": f"d{i}"}}
+            for i in range(100)
+        ]
+        page2_items = [
+            {"id": "c100", "attributes": {"fileName": "f100.jpg", "volume": "100", "locale": "en", "description": "alt"}}
+        ]
+        r1 = MagicMock(status_code=200)
+        r1.json.return_value = {"data": page1_items, "total": 101}
+        r2 = MagicMock(status_code=200)
+        r2.json.return_value = {"data": page2_items, "total": 101}
+        sess.get.side_effect = [r1, r2]
+
+        client = MangaDexClient("TestAgent/1.0", self.lim, self.lim, session=sess)
+        covers = client.fetch_manga_covers("manga-xyz")
+        self.assertEqual(len(covers), 101)
+        self.assertEqual(covers[100]["cover_id"], "c100")
+        self.assertEqual(covers[100]["locale"], "en")
+        self.assertEqual(covers[100]["description"], "alt")
+
+    def test_iter_manga_passes_year_and_statuses(self) -> None:
+        sess = MagicMock()
+        sess.headers = {}
+        captured = []
+
+        def fake_get(url, params=None, timeout=None):
+            captured.append(params)
+            r = MagicMock(status_code=200)
+            r.json.return_value = {"data": [], "total": 0}
+            return r
+
+        sess.get.side_effect = fake_get
+        client = MangaDexClient("TestAgent/1.0", self.lim, self.lim, session=sess)
+        list(client.iter_manga(year=1997, statuses=["completed", "ongoing"], available_translated_languages=["en"]))
+        self.assertIn(("year", 1997), captured[0])
+        self.assertIn(("status[]", "completed"), captured[0])
+        self.assertIn(("status[]", "ongoing"), captured[0])
+
+    def test_should_skip_manga_backfills_completed_from_pocketbase(self) -> None:
+        pb = MagicMock()
+        pb.get_manga_state.return_value = {
+            "status": "completed",
+            "updated_at_md": "2018-05-01T00:00:00",
+            "mal_id": 777,
+        }
+        m_obj = {"id": "m-pb", "attributes": {"updatedAt": "2026-12-01T00:00:00"}}
+        self.assertTrue(should_skip_manga(m_obj, self.db, pb))
+        # Now cached locally so a second check does not hit PocketBase.
+        pb.get_manga_state.reset_mock()
+        self.assertTrue(should_skip_manga(m_obj, self.db, pb))
+        pb.get_manga_state.assert_not_called()
+
+    def test_resolve_year_range_and_statuses(self) -> None:
+        ns = types.SimpleNamespace(year_from=None, year_to=None, status=None)
+        cfg = {"year_from": 2010, "year_to": 2012, "statuses": ["Completed", "ongoing"]}
+        self.assertEqual(resolve_year_range(ns, cfg), [2010, 2011, 2012])
+        self.assertEqual(resolve_statuses(ns, cfg), ["completed", "ongoing"])
+
+        ns_override = types.SimpleNamespace(year_from=1997, year_to=1997, status="ongoing")
+        self.assertEqual(resolve_year_range(ns_override, cfg), [1997])
+        self.assertEqual(resolve_statuses(ns_override, cfg), ["ongoing"])
 
 
 if __name__ == "__main__":

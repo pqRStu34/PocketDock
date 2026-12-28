@@ -69,6 +69,8 @@ COLLECTION_SCHEMAS: List[Dict[str, Any]] = [
             {"name": "manga_id", "type": "text", "required": True},
             {"name": "mal_id", "type": "number"},
             {"name": "volume", "type": "text"},
+            {"name": "locale", "type": "text"},
+            {"name": "description", "type": "text"},
             {"name": "filename", "type": "text"},
             {"name": "tg_channel_id", "type": "number"},
             {"name": "tg_msg_id", "type": "number"},
@@ -221,6 +223,49 @@ class PocketBaseClient:
             created.append(name)
         return created
 
+    def reset_collections(self) -> List[str]:
+        """Delete and recreate all md_* collections cleanly (empties PocketBase test data)."""
+        recreated: List[str] = []
+        for schema in COLLECTION_SCHEMAS:
+            name = schema["name"]
+            resp = self._request("DELETE", f"/api/collections/{name}")
+            if resp.status_code not in (200, 204, 404):
+                raise RuntimeError(f"PocketBase delete {name} failed ({resp.status_code}): {resp.text[:300]}")
+        for schema in COLLECTION_SCHEMAS:
+            name = schema["name"]
+            resp = self._request("POST", "/api/collections", json_body=schema)
+            if resp.status_code >= 400:
+                raise RuntimeError(f"PocketBase create {name} failed ({resp.status_code}): {resp.text[:400]}")
+            recreated.append(name)
+        return recreated
+
+    def get_record(self, collection: str, key: str) -> Optional[Dict[str, Any]]:
+        rec_id = pb_record_id(key)
+        resp = self._request("GET", f"/api/collections/{collection}/records/{rec_id}")
+        if resp.status_code == 200:
+            return resp.json()
+        if resp.status_code == 404:
+            return None
+        raise RuntimeError(
+            f"PocketBase GET {collection}/{rec_id} failed ({resp.status_code}): {resp.text[:300]}"
+        )
+
+    def get_cover(self, cover_id: str) -> Optional[Dict[str, Any]]:
+        return self.get_record("md_covers", cover_id)
+
+    def has_cover(self, cover_id: str) -> bool:
+        return self.get_cover(cover_id) is not None
+
+    def get_manga_state(self, manga_id: str) -> Optional[Dict[str, Any]]:
+        rec = self.get_record("md_manga", manga_id)
+        if not rec:
+            return None
+        return {
+            "status": str(rec.get("status") or ""),
+            "updated_at_md": str(rec.get("updated_at_md") or ""),
+            "mal_id": rec.get("mal_id"),
+        }
+
     def upsert(self, collection: str, key: str, data: Dict[str, Any]) -> str:
         """Idempotent PATCH-or-POST using deterministic 15-char PocketBase ID."""
         rec_id = pb_record_id(key)
@@ -284,6 +329,8 @@ class PocketBaseClient:
                 "manga_id": cov["manga_id"],
                 "mal_id": cov.get("mal_id"),
                 "volume": cov.get("volume") or "",
+                "locale": cov.get("locale") or "",
+                "description": cov.get("description") or "",
                 "filename": cov.get("filename") or "",
                 "tg_channel_id": cov.get("tg_channel_id") or 0,
                 "tg_msg_id": cov.get("tg_msg_id") or 0,
