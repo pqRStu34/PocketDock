@@ -84,7 +84,8 @@ fun ContainersScreen(
     onOpenLogs: (id: String) -> Unit,
     onCloseLogs: () -> Unit,
     onOpenTerminal: (id: String) -> Unit,
-    onTogglePortScope: (PortForwardRule, BindScope) -> Unit
+    onTogglePortScope: (PortForwardRule, BindScope) -> Unit,
+    onRemovePortRule: (ruleId: String) -> Unit
 ) {
     var filter by remember { mutableStateOf("all") }
     var showRunDialog by remember { mutableStateOf(false) }
@@ -218,6 +219,13 @@ fun ContainersScreen(
                                         }
                                     }
                                 )
+                                IconButton(onClick = { onRemovePortRule(rule.id) }) {
+                                    Icon(
+                                        Icons.Default.Delete,
+                                        contentDescription = "Remove port forward rule",
+                                        tint = ErrorRed
+                                    )
+                                }
                             }
                         }
                     }

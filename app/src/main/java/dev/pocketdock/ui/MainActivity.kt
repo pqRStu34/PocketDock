@@ -298,7 +298,8 @@ private fun PocketDockRoot(vm: PocketDockViewModel) {
                                 vm.setTerminalTarget(id)
                                 currentDest = Dest.TERMINAL
                             },
-                            onTogglePortScope = vm::togglePortScope
+                            onTogglePortScope = vm::togglePortScope,
+                            onRemovePortRule = vm::removePortRule
                         )
                         Dest.STACKS -> StacksScreen(
                             vmRunning = vmRunning,

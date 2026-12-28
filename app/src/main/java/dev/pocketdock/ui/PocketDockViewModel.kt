@@ -353,9 +353,15 @@ class PocketDockViewModel(application: Application) : AndroidViewModel(applicati
 
     fun removePortRule(ruleId: String) {
         viewModelScope.launch {
+            val target = portRules.value.firstOrNull { it.id == ruleId }
             val updated = portRules.value.filterNot { it.id == ruleId }
             app.preferencesStore.savePortRules(updated)
-            app.vmManager.syncPortRules(updated)
+            val errs = app.vmManager.syncPortRules(updated)
+            _toastMessage.value = if (errs.isEmpty()) {
+                target?.let { "Removed port forward :${it.hostPort}" } ?: "Removed port forward"
+            } else {
+                errs.first()
+            }
         }
     }
 
@@ -621,6 +627,9 @@ class PocketDockViewModel(application: Application) : AndroidViewModel(applicati
                 }
                 if (payload.terminalReloaded) {
                     terminalController.reloadFromDisk()
+                }
+                if (payload.stacksRestored > 0) {
+                    refreshDockerData()
                 }
                 if (payload.workspaceFilesRestored > 0) {
                     refreshWorkspace()

@@ -21,6 +21,7 @@ data class BackupRestorePayload(
     val vmConfig: VmConfig? = null,
     val portRules: List<PortForwardRule>? = null,
     val terminalReloaded: Boolean = false,
+    val stacksRestored: Int = 0,
     val workspaceFilesRestored: Int = 0
 )
 
@@ -76,6 +77,36 @@ object BackupManager {
                     putText("config/terminal_notebook.json", notebookFile.readText(Charsets.UTF_8))
                 }
 
+                if (vmRunning) {
+                    onLog("Scanning Compose stacks...")
+                    apiClient.listStacks()
+                        .onSuccess { stackList ->
+                            var stackCount = 0
+                            for (stack in stackList) {
+                                apiClient.getStack(stack.name)
+                                    .onSuccess { detail ->
+                                        if (detail.composeYaml.isNotBlank()) {
+                                            putText("stacks/${detail.name}/docker-compose.yml", detail.composeYaml)
+                                            if (detail.envContent.isNotBlank()) {
+                                                putText("stacks/${detail.name}/.env", detail.envContent)
+                                            }
+                                            stackCount++
+                                            onLog("Backed up stack: ${detail.name}")
+                                        }
+                                    }
+                                    .onFailure { err ->
+                                        onLog("WARN: Could not read stack '${stack.name}': ${err.message}")
+                                    }
+                            }
+                            if (stackCount == 0) onLog("No Compose stacks found.")
+                        }
+                        .onFailure { err ->
+                            onLog("WARN: Could not list stacks: ${err.message}")
+                        }
+                } else {
+                    onLog("VM stopped — skipped Compose stacks.")
+                }
+
                 if (includeWorkspace && vmRunning) {
                     onLog("Scanning /var/lib/pocketdock/workspace...")
                     val relPaths = mutableListOf<String>()
@@ -125,7 +156,7 @@ object BackupManager {
                     onLog("VM stopped — backed up app config & history only.")
                 }
             }
-            onLog("Backup complete ($count items saved).")
+            onLog("Backup complete ($count items saved). Note: container volumes/DBs & .session stay on the VM disk.")
             count
         }
     }
@@ -144,7 +175,10 @@ object BackupManager {
             var restoredConfig: VmConfig? = null
             var restoredRules: List<PortForwardRule>? = null
             var terminalReloaded = false
+            val stackYamlByName = mutableMapOf<String, String>()
+            val stackEnvByName = mutableMapOf<String, String>()
             val workspaceFiles = mutableListOf<Pair<String, String>>()
+            val safeStackName = Regex("^[A-Za-z0-9_.-]+$")
 
             ZipInputStream(BufferedInputStream(inStream)).use { zip ->
                 var entry = zip.nextEntry
@@ -171,6 +205,20 @@ object BackupManager {
                                     terminalReloaded = true
                                     onLog("Restored terminal notebook history")
                                 }
+                                name.startsWith("stacks/") -> {
+                                    val parts = name.removePrefix("stacks/").split("/")
+                                    if (parts.size == 2 && safeStackName.matches(parts[0])) {
+                                        val sName = parts[0]
+                                        when (parts[1]) {
+                                            "docker-compose.yml", "compose.yml", "compose.yaml" -> {
+                                                stackYamlByName[sName] = text
+                                            }
+                                            ".env" -> {
+                                                stackEnvByName[sName] = text
+                                            }
+                                        }
+                                    }
+                                }
                                 name.startsWith("workspace/") -> {
                                     val rel = name.removePrefix("workspace/").trim('/')
                                     if (rel.isNotBlank() && !text.contains('\u0000')) {
@@ -182,6 +230,25 @@ object BackupManager {
                     }
                     zip.closeEntry()
                     entry = zip.nextEntry
+                }
+            }
+
+            var stacksCount = 0
+            if (stackYamlByName.isNotEmpty()) {
+                if (!vmRunning) {
+                    onLog("WARN: VM stopped — skipped restoring ${stackYamlByName.size} Compose stack(s). Start Host and restore again.")
+                } else {
+                    for ((sName, yaml) in stackYamlByName) {
+                        val env = stackEnvByName[sName].orEmpty()
+                        apiClient.saveStack(sName, yaml, env)
+                            .onSuccess {
+                                stacksCount++
+                                onLog("Restored stack: $sName (tap Up in Stacks tab to start)")
+                            }
+                            .onFailure { err ->
+                                onLog("ERROR restoring stack $sName: ${err.message}")
+                            }
+                    }
                 }
             }
 
@@ -208,11 +275,15 @@ object BackupManager {
                 }
             }
 
+            if (stacksCount == 0 && !restoredRules.isNullOrEmpty()) {
+                onLog("Note: Port rules were restored, but this backup has no Compose stack files. Container images/volumes/DBs stay on the VM disk — redeploy stacks or remove stale rules on Containers.")
+            }
             onLog("Restore complete.")
             BackupRestorePayload(
                 vmConfig = restoredConfig,
                 portRules = restoredRules,
                 terminalReloaded = terminalReloaded,
+                stacksRestored = stacksCount,
                 workspaceFilesRestored = wsCount
             )
         }

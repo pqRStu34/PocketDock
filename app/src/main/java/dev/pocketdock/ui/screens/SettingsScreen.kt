@@ -639,9 +639,9 @@ fun SettingsScreen(
                     SettingsToggleRow(
                         title = "Include Workspace Scripts",
                         subtitle = if (vmRunning) {
-                            "Saves text scripts & configs from /workspace (skips .session, .db, node_modules, __pycache__)."
+                            "Saves config, port rules, Compose stacks, terminal history & /workspace text scripts (skips container volumes/DBs, images, .session, .db)."
                         } else {
-                            "VM is stopped — backup will include app config & terminal history."
+                            "VM is stopped — saves app config, port rules & terminal history only. Start Host to include stacks & scripts."
                         },
                         checked = includeWorkspaceBackup,
                         onCheckedChange = { includeWorkspaceBackup = it }
