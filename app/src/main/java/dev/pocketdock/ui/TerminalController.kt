@@ -93,13 +93,12 @@ private class EchoFilter(command: String) {
             val t = l.trim()
             if (t.isNotEmpty()) expectedLines.add(t)
         }
-        expectedLines.add("}")
     }
 
     /** Returns true if this line is likely part of the PTY echo of the wrapped command itself. */
     fun shouldSkip(line: String): Boolean {
         val stripped = line.replace(promptPrefixRegex, "").trim()
-        if (stripped.contains("@@PD_DONE:")) return true
+        if (stripped.contains("@@PD_DONE:") || stripped == "};") return true
         if (!active) return false
         if (expectedLines.isEmpty()) {
             active = false
@@ -745,7 +744,9 @@ class TerminalController(
 
     private fun wrapCommandWithDoneMarker(cmd: String, cellId: Long): String {
         val normalized = cmd.replace("\r\n", "\n").replace("\r", "\n").trimEnd()
-        return "{\n$normalized\n}\nprintf '\\n@@PD_DONE:$cellId:%d@@\\n' $?\n"
+        // Keep `}; printf ...` on the same line so the shell reads the full AST before
+        // executing `cmd`; otherwise interactive stdin (e.g. Telethon login) consumes the printf line.
+        return "{\n$normalized\n}; printf '\\n@@PD_DONE:$cellId:%d@@\\n' $?\n"
     }
 
     companion object {

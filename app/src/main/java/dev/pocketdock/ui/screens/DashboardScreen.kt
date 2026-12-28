@@ -280,7 +280,7 @@ fun DashboardScreen(
                     }
                 }
             }
-            SectionCard {
+            SectionCard(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(12.dp)) {
                     when {
                         vmState.phase != VmPhase.RUNNING -> {
