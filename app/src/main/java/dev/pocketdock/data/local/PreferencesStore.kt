@@ -77,6 +77,20 @@ class PreferencesStore(private val context: Context) {
         }
     }
 
+    val backupInfoFlow: Flow<dev.pocketdock.data.model.BackupInfo> = context.dataStore.data.map { prefs ->
+        dev.pocketdock.data.model.BackupInfo(
+            lastBackupAtMs = prefs[KEY_BACKUP_AT]?.toLongOrNull() ?: 0L,
+            lastBackupName = prefs[KEY_BACKUP_NAME].orEmpty()
+        )
+    }
+
+    suspend fun saveBackupInfo(timestampMs: Long, name: String) {
+        context.dataStore.edit { prefs ->
+            prefs[KEY_BACKUP_AT] = timestampMs.toString()
+            prefs[KEY_BACKUP_NAME] = name
+        }
+    }
+
     companion object {
         private val KEY_VCPUS = intPreferencesKey("vm_vcpus")
         private val KEY_RAM_MB = intPreferencesKey("vm_ram_mb")
@@ -87,6 +101,8 @@ class PreferencesStore(private val context: Context) {
         private val KEY_PALETTE = stringPreferencesKey("theme_palette")
         private val KEY_PORT_RULES = stringPreferencesKey("user_port_rules_json")
         private val KEY_STACK_PRIORITIES = stringPreferencesKey("stack_priorities_json")
+        private val KEY_BACKUP_AT = stringPreferencesKey("last_backup_at_ms")
+        private val KEY_BACKUP_NAME = stringPreferencesKey("last_backup_name")
 
         fun defaultPortRules(): List<PortForwardRule> = emptyList()
     }

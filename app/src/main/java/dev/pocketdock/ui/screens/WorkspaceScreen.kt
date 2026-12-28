@@ -2,8 +2,11 @@ package dev.pocketdock.ui.screens
 
 import android.content.Context
 import android.net.Uri
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import android.widget.Toast
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -98,6 +101,7 @@ fun WorkspaceScreen(
     onCreateFolder: (String) -> Unit,
     onReadFile: suspend (String) -> Result<String>,
     onSaveFile: (path: String, content: String, runAfter: Boolean) -> Unit,
+    onImportBatch: (folders: List<String>, files: List<Pair<String, String>>, skipped: List<String>) -> Unit,
     onDeleteEntry: (String) -> Unit,
     onRunFile: (String) -> Unit,
     onInstallRuntime: (String) -> Unit,
@@ -111,6 +115,7 @@ fun WorkspaceScreen(
     val latestPath by rememberUpdatedState(currentPath)
 
     var showNewFolder by remember { mutableStateOf(false) }
+    var showImportDialog by remember { mutableStateOf(false) }
     var editorOpen by remember { mutableStateOf(false) }
     var editorIsNew by remember { mutableStateOf(true) }
     var editorPath by remember { mutableStateOf("") }
@@ -118,21 +123,25 @@ fun WorkspaceScreen(
     var pendingDelete by remember { mutableStateOf<WorkspaceEntry?>(null) }
     var activeLogJob by remember { mutableStateOf<WorkspaceJob?>(null) }
 
-    val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
-            val fileName = resolveDocumentName(context, uri)
-            val content = runCatching {
-                context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
-            }.getOrElse { err ->
-                onShowMessage("Failed to read file: ${err.message}")
-                return@rememberLauncherForActivityResult
+    val importFilesLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            scope.launch {
+                val collected = readMultipleDocuments(context, uris, latestPath)
+                onImportBatch(emptyList(), collected.first, collected.second)
             }
-            if (content == null) {
-                onShowMessage("Could not open selected file")
-                return@rememberLauncherForActivityResult
+        }
+    }
+
+    val importFolderLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri ->
+        if (treeUri != null) {
+            scope.launch {
+                val result = readDocumentTree(context, treeUri, latestPath)
+                onImportBatch(result.folders, result.files, result.skipped)
             }
-            val targetPath = joinRelPath(latestPath, fileName)
-            onSaveFile(targetPath, content, false)
         }
     }
 
@@ -179,7 +188,7 @@ fun WorkspaceScreen(
                     editorContent = ""
                     editorOpen = true
                 },
-                onImport = { importLauncher.launch(arrayOf("*/*")) }
+                onImport = { showImportDialog = true }
             )
         }
 
@@ -279,6 +288,52 @@ fun WorkspaceScreen(
             onCreate = { name ->
                 showNewFolder = false
                 onCreateFolder(name)
+            }
+        )
+    }
+
+    if (showImportDialog) {
+        AlertDialog(
+            onDismissRequest = { showImportDialog = false },
+            shape = SharpCardShape,
+            title = { Text("Import into /${currentPath.ifBlank { "workspace" }}", style = MaterialTheme.typography.titleMedium) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Choose multiple files or an entire folder (subfolders preserved). Binary files like .db/.session are skipped safely.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Button(
+                        onClick = {
+                            showImportDialog = false
+                            importFilesLauncher.launch(arrayOf("*/*"))
+                        },
+                        shape = SharpBadgeShape,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Import Multiple Files")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            showImportDialog = false
+                            importFolderLauncher.launch(null)
+                        },
+                        shape = SharpBadgeShape,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Import Folder")
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showImportDialog = false }, shape = SharpBadgeShape) {
+                    Text("Cancel")
+                }
             }
         )
     }
@@ -854,6 +909,117 @@ private fun JobLogsDialog(
             }
         }
     )
+}
+
+private data class TreeImportResult(
+    val folders: List<String>,
+    val files: List<Pair<String, String>>,
+    val skipped: List<String>
+)
+
+private const val MAX_IMPORT_BYTES = 2 * 1024 * 1024
+private val IMPORT_SKIP_DIRS = setOf("__pycache__", "node_modules", ".git", ".venv", "venv")
+
+private suspend fun readMultipleDocuments(
+    context: Context,
+    uris: List<Uri>,
+    basePath: String
+): Pair<List<Pair<String, String>>, List<String>> = withContext(Dispatchers.IO) {
+    val files = mutableListOf<Pair<String, String>>()
+    val skipped = mutableListOf<String>()
+    for (uri in uris) {
+        val fileName = resolveDocumentName(context, uri)
+        val raw = runCatching {
+            context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+        }.getOrNull()
+        when {
+            raw == null -> skipped.add("$fileName (unreadable)")
+            raw.size > MAX_IMPORT_BYTES -> skipped.add("$fileName (>2 MB)")
+            raw.any { it == 0.toByte() } -> skipped.add("$fileName (binary file)")
+            else -> files.add(joinRelPath(basePath, fileName) to String(raw, Charsets.UTF_8))
+        }
+    }
+    files to skipped
+}
+
+private suspend fun readDocumentTree(
+    context: Context,
+    treeUri: Uri,
+    basePath: String
+): TreeImportResult = withContext(Dispatchers.IO) {
+    val folders = mutableListOf<String>()
+    val files = mutableListOf<Pair<String, String>>()
+    val skipped = mutableListOf<String>()
+    val resolver = context.contentResolver
+
+    val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
+    val rootDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, rootDocId)
+    val rootName = runCatching {
+        resolver.query(rootDocUri, arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getString(0) else null
+        }
+    }.getOrNull()?.trim().orEmpty().ifBlank { "imported" }
+
+    val rootRel = joinRelPath(basePath, rootName.replace("/", "_"))
+    folders.add(rootRel)
+
+    fun walk(parentDocId: String, currentRel: String) {
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
+        val projection = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE,
+            DocumentsContract.Document.COLUMN_SIZE
+        )
+        runCatching {
+            resolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+                val idIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                val nameIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                val mimeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                val sizeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+                while (cursor.moveToNext()) {
+                    if (files.size >= 250) {
+                        skipped.add("Reached 250-file import limit")
+                        return@use
+                    }
+                    val docId = if (idIdx >= 0) cursor.getString(idIdx) else continue
+                    val name = (if (nameIdx >= 0) cursor.getString(nameIdx) else null)
+                        ?.trim()?.replace("/", "_").orEmpty()
+                    if (name.isBlank()) continue
+                    val mime = if (mimeIdx >= 0) cursor.getString(mimeIdx).orEmpty() else ""
+                    val size = if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) cursor.getLong(sizeIdx) else 0L
+                    val childRel = joinRelPath(currentRel, name)
+
+                    if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                        if (name in IMPORT_SKIP_DIRS) {
+                            skipped.add("$childRel/ (ignored folder)")
+                            continue
+                        }
+                        folders.add(childRel)
+                        walk(docId, childRel)
+                    } else {
+                        if (size > MAX_IMPORT_BYTES) {
+                            skipped.add("$childRel (>2 MB)")
+                            continue
+                        }
+                        val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                        val raw = runCatching { resolver.openInputStream(docUri)?.use { it.readBytes() } }.getOrNull()
+                        when {
+                            raw == null -> skipped.add("$childRel (unreadable)")
+                            raw.size > MAX_IMPORT_BYTES -> skipped.add("$childRel (>2 MB)")
+                            raw.any { it == 0.toByte() } -> skipped.add("$childRel (binary file)")
+                            else -> files.add(childRel to String(raw, Charsets.UTF_8))
+                        }
+                    }
+                }
+            }
+        }.onFailure { err ->
+            skipped.add("$currentRel/ (${err.message})")
+        }
+    }
+
+    walk(rootDocId, rootRel)
+    TreeImportResult(folders, files, skipped)
 }
 
 private fun resolveDocumentName(context: Context, uri: Uri): String {

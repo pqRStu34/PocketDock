@@ -98,6 +98,18 @@ data class DeviceDiagnostics(
     val guestImageReady: Boolean
 )
 
+data class RuntimeProbeItem(
+    val id: String,
+    val name: String,
+    val available: Boolean,
+    val version: String = ""
+)
+
+data class BackupInfo(
+    val lastBackupAtMs: Long = 0L,
+    val lastBackupName: String = ""
+)
+
 @Serializable
 data class ContainerPortDto(
     val IP: String = "",

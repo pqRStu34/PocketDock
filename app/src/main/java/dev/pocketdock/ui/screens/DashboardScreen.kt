@@ -51,9 +51,9 @@ import androidx.compose.ui.unit.sp
 import dev.pocketdock.data.model.BindScope
 import dev.pocketdock.data.model.DeviceDiagnostics
 import dev.pocketdock.data.model.PortForwardRule
+import dev.pocketdock.data.model.RuntimeProbeItem
 import dev.pocketdock.data.model.VmPhase
 import dev.pocketdock.data.model.VmRuntimeState
-import dev.pocketdock.service.PocketDockTileService
 import dev.pocketdock.ui.components.DiagnosticsRow
 import dev.pocketdock.ui.components.MetricMeter
 import dev.pocketdock.ui.components.SectionCard
@@ -73,6 +73,9 @@ fun DashboardScreen(
     vmState: VmRuntimeState,
     diagnostics: DeviceDiagnostics,
     portRules: List<PortForwardRule>,
+    runtimeProbes: List<RuntimeProbeItem>,
+    runtimeProbing: Boolean,
+    onRefreshRuntimes: () -> Unit,
     onStartHost: () -> Unit,
     onStopHost: () -> Unit,
     onRestartHost: () -> Unit,
@@ -263,6 +266,80 @@ fun DashboardScreen(
             }
         }
 
+        // 3b. Read-only Runtime Observability (no install buttons — pure availability check)
+        item {
+            SectionHeader("Available Runtimes") {
+                if (vmState.phase == VmPhase.RUNNING) {
+                    TextButton(
+                        onClick = onRefreshRuntimes,
+                        enabled = !runtimeProbing,
+                        shape = SharpBadgeShape,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                    ) {
+                        Text(if (runtimeProbing) "Checking…" else "Recheck", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+            SectionCard {
+                Column(modifier = Modifier.padding(12.dp)) {
+                    when {
+                        vmState.phase != VmPhase.RUNNING -> {
+                            Text(
+                                "VM stopped — start the host to inspect available runtimes.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        runtimeProbes.isEmpty() -> {
+                            Text(
+                                if (runtimeProbing) "Checking installed runtimes…" else "Tap Recheck to inspect installed runtimes.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        else -> {
+                            runtimeProbes.forEachIndexed { idx, item ->
+                                if (idx > 0) {
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 5.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            item.name,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        if (item.available && item.version.isNotBlank()) {
+                                            Text(
+                                                item.version,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                    StatusPill(
+                                        label = if (item.available) "Available" else "Missing",
+                                        color = if (item.available) RunningGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        showDot = item.available
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // 4. Exposed Endpoints (empty by default until user adds services)
         if (activeEndpoints.isNotEmpty()) {
             item { SectionHeader("Exposed Endpoints") }
@@ -304,30 +381,11 @@ fun DashboardScreen(
             }
         }
 
-        // 5. System & Controls (Quick Settings Tile + Background Health)
+        // 5. Background Persistence (Quick Settings Tile lives in Settings)
         item {
-            SectionHeader("Quick Control & Persistence")
+            SectionHeader("Background Health")
             SectionCard {
                 Column(modifier = Modifier.padding(12.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                            Text("Quick Settings Tile", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text("Toggle host from Wi-Fi / Bluetooth shade", style = MaterialTheme.typography.labelMedium)
-                        }
-                        TextButton(
-                            onClick = { PocketDockTileService.requestPinTile(context, onShowMessage) },
-                            shape = SharpBadgeShape,
-                            modifier = Modifier.border(1.dp, MaterialTheme.colorScheme.outlineVariant, SharpBadgeShape),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
-                        ) {
-                            Text("Pin Tile", style = MaterialTheme.typography.bodySmall)
-                        }
-                    }
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     DiagnosticsRow(
                         "Notifications",
                         if (diagnostics.notificationsGranted) "Silent (minimal)" else "Action needed",

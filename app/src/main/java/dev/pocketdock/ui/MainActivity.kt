@@ -107,6 +107,9 @@ private fun PocketDockRoot(vm: PocketDockViewModel) {
     val containers by vm.containers.collectAsStateWithLifecycle()
     val stacks by vm.stacks.collectAsStateWithLifecycle()
     val portRules by vm.portRules.collectAsStateWithLifecycle()
+    val backupInfo by vm.backupInfo.collectAsStateWithLifecycle()
+    val runtimeProbes by vm.runtimeProbes.collectAsStateWithLifecycle()
+    val runtimeProbing by vm.runtimeProbing.collectAsStateWithLifecycle()
     val activeLogs by vm.containerLogs.collectAsStateWithLifecycle()
     val serialLogs by vm.serialLogs.collectAsStateWithLifecycle()
     val operation by vm.operation.collectAsStateWithLifecycle()
@@ -235,6 +238,10 @@ private fun PocketDockRoot(vm: PocketDockViewModel) {
                         config = config,
                         deviceRamMb = diagnostics.totalRamMb,
                         serialLogs = serialLogs,
+                        backupInfo = backupInfo,
+                        vmRunning = vmRunning,
+                        onBackupToDrive = vm::backupToDriveUri,
+                        onRestoreFromDrive = vm::restoreFromDriveUri,
                         onSaveConfig = vm::saveVmConfig,
                         onClearSerialLogs = vm::clearSerialLogs,
                         onShowMessage = { msg -> uiScope.launch { snackbarHostState.showSnackbar(msg) } }
@@ -245,6 +252,9 @@ private fun PocketDockRoot(vm: PocketDockViewModel) {
                             vmState = vmState,
                             diagnostics = diagnostics,
                             portRules = portRules,
+                            runtimeProbes = runtimeProbes,
+                            runtimeProbing = runtimeProbing,
+                            onRefreshRuntimes = vm::refreshRuntimeObservability,
                             onStartHost = vm::startHost,
                             onStopHost = vm::stopHost,
                             onRestartHost = vm::restartHost,
@@ -294,6 +304,7 @@ private fun PocketDockRoot(vm: PocketDockViewModel) {
                             onCreateFolder = vm::createWorkspaceFolder,
                             onReadFile = vm::readWorkspaceFile,
                             onSaveFile = vm::saveWorkspaceFile,
+                            onImportBatch = vm::importWorkspaceBatch,
                             onDeleteEntry = vm::deleteWorkspaceEntry,
                             onRunFile = vm::runWorkspaceFile,
                             onInstallRuntime = vm::installRuntime,

@@ -1,5 +1,7 @@
 package dev.pocketdock.ui.screens
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -19,12 +21,16 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -45,6 +51,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.pocketdock.data.model.BackupInfo
 import dev.pocketdock.data.model.ThemePalette
 import dev.pocketdock.data.model.VmConfig
 import dev.pocketdock.data.model.WakePolicy
@@ -56,6 +63,9 @@ import dev.pocketdock.ui.components.SharpCardShape
 import dev.pocketdock.ui.theme.TermBg
 import dev.pocketdock.ui.theme.TermText
 import dev.pocketdock.ui.theme.paletteSwatch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.math.roundToInt
 
 @Composable
@@ -63,6 +73,10 @@ fun SettingsScreen(
     config: VmConfig,
     deviceRamMb: Long,
     serialLogs: List<String>,
+    backupInfo: BackupInfo,
+    vmRunning: Boolean,
+    onBackupToDrive: (android.net.Uri, includeWorkspace: Boolean) -> Unit,
+    onRestoreFromDrive: (android.net.Uri) -> Unit,
     onSaveConfig: (VmConfig) -> Unit,
     onClearSerialLogs: () -> Unit,
     onShowMessage: (String) -> Unit
@@ -72,6 +86,18 @@ fun SettingsScreen(
     var showSerialLogs by remember { mutableStateOf(false) }
     var showLicenses by remember { mutableStateOf(false) }
     var oemExpanded by remember { mutableStateOf(false) }
+    var includeWorkspaceBackup by remember { mutableStateOf(true) }
+
+    val backupLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/zip")
+    ) { uri ->
+        if (uri != null) onBackupToDrive(uri, includeWorkspaceBackup)
+    }
+    val restoreLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) onRestoreFromDrive(uri)
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -252,6 +278,76 @@ fun SettingsScreen(
                             }
                         }
                     }
+                }
+            }
+        }
+
+        item {
+            SectionHeader("Google Drive Backup")
+            SectionCard {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SettingsToggleRow(
+                        title = "Include Workspace Scripts",
+                        subtitle = if (vmRunning) {
+                            "Saves text scripts & configs from /workspace (skips .session, .db, node_modules, __pycache__)."
+                        } else {
+                            "VM is stopped — backup will include app config & terminal history."
+                        },
+                        checked = includeWorkspaceBackup,
+                        onCheckedChange = { includeWorkspaceBackup = it }
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    val lastText = remember(backupInfo.lastBackupAtMs, backupInfo.lastBackupName) {
+                        if (backupInfo.lastBackupAtMs <= 0L) {
+                            "Never backed up"
+                        } else {
+                            val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
+                            val ts = fmt.format(Date(backupInfo.lastBackupAtMs))
+                            if (backupInfo.lastBackupName.isNotBlank()) "$ts · ${backupInfo.lastBackupName}" else ts
+                        }
+                    }
+                    Text(
+                        text = "Last backup: $lastText",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                val stamp = SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date())
+                                backupLauncher.launch("pocketdock-backup-$stamp.zip")
+                            },
+                            shape = SharpBadgeShape,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Backup to Drive", maxLines = 1, softWrap = false, fontSize = 11.sp)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                restoreLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
+                            },
+                            shape = SharpBadgeShape,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Restore", maxLines = 1, softWrap = false, fontSize = 11.sp)
+                        }
+                    }
+                    Text(
+                        text = "Pick Google Drive in the system file picker to save or restore directly — no OAuth setup needed.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
         }

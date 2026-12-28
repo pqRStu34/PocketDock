@@ -4,12 +4,14 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.pocketdock.PocketDockApp
+import dev.pocketdock.data.model.BackupInfo
 import dev.pocketdock.data.model.BindScope
 import dev.pocketdock.data.model.ContainerSummary
 import dev.pocketdock.data.model.DeviceDiagnostics
 import dev.pocketdock.data.model.ImageSummary
 import dev.pocketdock.data.model.LogEntry
 import dev.pocketdock.data.model.PortForwardRule
+import dev.pocketdock.data.model.RuntimeProbeItem
 import dev.pocketdock.data.model.StackSummary
 import dev.pocketdock.data.model.VmConfig
 import dev.pocketdock.data.model.VmPhase
@@ -18,6 +20,7 @@ import dev.pocketdock.data.model.VolumeSummary
 import dev.pocketdock.data.model.WorkspaceEntry
 import dev.pocketdock.data.model.WorkspaceJob
 import dev.pocketdock.data.remote.RunContainerPayload
+import dev.pocketdock.engine.BackupManager
 import dev.pocketdock.engine.DeviceDiagnosticsProvider
 import dev.pocketdock.engine.LocalTerminalSession
 import dev.pocketdock.service.DockerHostService
@@ -49,6 +52,8 @@ class PocketDockViewModel(application: Application) : AndroidViewModel(applicati
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), VmConfig())
     val portRules: StateFlow<List<PortForwardRule>> = app.preferencesStore.portRulesFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val backupInfo: StateFlow<BackupInfo> = app.preferencesStore.backupInfoFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), BackupInfo())
 
     private val _containers = MutableStateFlow<List<ContainerSummary>>(emptyList())
     val containers: StateFlow<List<ContainerSummary>> = _containers.asStateFlow()
@@ -70,6 +75,12 @@ class PocketDockViewModel(application: Application) : AndroidViewModel(applicati
 
     private val _diagnostics = MutableStateFlow(collectDiagnostics())
     val diagnostics: StateFlow<DeviceDiagnostics> = _diagnostics.asStateFlow()
+
+    private val _runtimeProbes = MutableStateFlow<List<RuntimeProbeItem>>(emptyList())
+    val runtimeProbes: StateFlow<List<RuntimeProbeItem>> = _runtimeProbes.asStateFlow()
+
+    private val _runtimeProbing = MutableStateFlow(false)
+    val runtimeProbing: StateFlow<Boolean> = _runtimeProbing.asStateFlow()
 
     private val _operation = MutableStateFlow(OperationDialogState())
     val operation: StateFlow<OperationDialogState> = _operation.asStateFlow()
@@ -102,6 +113,8 @@ class PocketDockViewModel(application: Application) : AndroidViewModel(applicati
     )
     val terminalUiState: StateFlow<TerminalUiState> = terminalController.uiState
 
+    private var probedOnceForRun = false
+
     init {
         viewModelScope.launch {
             vmState.collect { st ->
@@ -110,6 +123,13 @@ class PocketDockViewModel(application: Application) : AndroidViewModel(applicati
                 if (running) {
                     refreshDockerData()
                     refreshWorkspace()
+                    if (!probedOnceForRun) {
+                        probedOnceForRun = true
+                        refreshRuntimeObservability()
+                    }
+                } else {
+                    probedOnceForRun = false
+                    _runtimeProbes.value = emptyList()
                 }
             }
         }
@@ -437,6 +457,166 @@ class PocketDockViewModel(application: Application) : AndroidViewModel(applicati
 
     suspend fun getWorkspaceJobLogs(id: String, tail: Int = 200): Result<Pair<String, Boolean>> =
         app.apiClient.getWorkspaceJobLogs(id, tail)
+
+    fun refreshRuntimeObservability() {
+        if (vmState.value.phase != VmPhase.RUNNING) {
+            _runtimeProbes.value = emptyList()
+            return
+        }
+        viewModelScope.launch {
+            _runtimeProbing.value = true
+            val script = """
+                check() {
+                    id="${'$'}1"; name="${'$'}2"; bin="${'$'}3"; cmd="${'$'}4"
+                    if command -v "${'$'}bin" >/dev/null 2>&1; then
+                        ver=$(sh -c "${'$'}cmd" 2>&1 | head -n1 | tr -d '\r')
+                        printf '%s\t%s\t1\t%s\n' "${'$'}id" "${'$'}name" "${'$'}ver"
+                    else
+                        printf '%s\t%s\t0\t\n' "${'$'}id" "${'$'}name"
+                    fi
+                }
+                check python "Python 3" python3 "python3 --version"
+                if command -v python3 >/dev/null 2>&1 && python3 -m pip --version >/dev/null 2>&1; then
+                    pver=$(python3 -m pip --version 2>&1 | head -n1 | awk '{print ${'$'}2}' | tr -d '\r')
+                    printf 'pip\tpip\t1\t%s\n' "${'$'}pver"
+                else
+                    printf 'pip\tpip\t0\t\n'
+                fi
+                check node "Node.js" node "node --version"
+                check npm "npm" npm "npm --version"
+                check go "Go" go "go version"
+                check docker "Docker" docker "docker --version"
+                check git "git" git "git --version"
+                check curl "curl" curl "curl --version"
+            """.trimIndent()
+            app.apiClient.execTerminalCommand(null, script)
+                .onSuccess { (out, _) ->
+                    val parsed = out.lines()
+                        .mapNotNull { line ->
+                            val parts = line.split("\t")
+                            if (parts.size < 3) null
+                            else {
+                                val id = parts[0].trim()
+                                val name = parts[1].trim()
+                                val ok = parts[2].trim() == "1"
+                                val rawVer = parts.getOrNull(3).orEmpty().trim()
+                                if (id.isBlank() || name.isBlank()) null
+                                else RuntimeProbeItem(id = id, name = name, available = ok, version = shortVersion(rawVer))
+                            }
+                        }
+                    _runtimeProbes.value = parsed
+                }
+            _runtimeProbing.value = false
+        }
+    }
+
+    private fun shortVersion(raw: String): String {
+        if (raw.isBlank()) return ""
+        return raw
+            .removePrefix("Python ")
+            .removePrefix("go version go")
+            .removePrefix("Docker version ")
+            .removePrefix("git version ")
+            .removePrefix("curl ")
+            .substringBefore(" ")
+            .substringBefore(",")
+            .trim()
+            .take(24)
+    }
+
+    fun importWorkspaceBatch(
+        folders: List<String>,
+        files: List<Pair<String, String>>,
+        skipped: List<String> = emptyList()
+    ) {
+        if (folders.isEmpty() && files.isEmpty()) {
+            if (skipped.isNotEmpty()) {
+                _toastMessage.value = "Skipped ${skipped.size} binary/unreadable file(s)"
+            }
+            return
+        }
+        startOperation("Import ${files.size} file(s)") { append ->
+            val createdDirs = mutableSetOf<String>()
+            for (dir in folders.distinct().sorted()) {
+                val clean = dir.trim('/')
+                if (clean.isNotBlank() && createdDirs.add(clean)) {
+                    app.apiClient.mkdirWorkspace(clean)
+                        .onSuccess { append("DIR: $clean") }
+                        .onFailure { append("WARN dir $clean: ${it.message}") }
+                }
+            }
+            var ok = 0
+            files.forEachIndexed { idx, (relPath, content) ->
+                val clean = relPath.trim('/')
+                val parent = clean.substringBeforeLast('/', missingDelimiterValue = "")
+                if (parent.isNotBlank() && createdDirs.add(parent)) {
+                    app.apiClient.mkdirWorkspace(parent)
+                }
+                app.apiClient.saveWorkspaceFile(clean, content)
+                    .onSuccess {
+                        ok++
+                        append("[${idx + 1}/${files.size}] $clean")
+                    }
+                    .onFailure { err ->
+                        append("ERROR [${idx + 1}/${files.size}] $clean: ${err.message}")
+                    }
+            }
+            skipped.forEach { msg -> append("SKIP: $msg") }
+            append("Imported $ok / ${files.size} file(s).")
+            refreshWorkspace()
+        }
+    }
+
+    fun backupToDriveUri(destUri: android.net.Uri, includeWorkspace: Boolean) {
+        val vmRunning = vmState.value.phase == VmPhase.RUNNING
+        val name = BackupManager.resolveDisplayName(app, destUri)
+        startOperation("Backup → Drive") { append ->
+            append("Target: $name")
+            BackupManager.exportBackup(
+                context = app,
+                destUri = destUri,
+                vmConfig = vmConfig.value,
+                portRules = portRules.value,
+                apiClient = app.apiClient,
+                includeWorkspace = includeWorkspace,
+                vmRunning = vmRunning,
+                onLog = append
+            ).onSuccess {
+                app.preferencesStore.saveBackupInfo(System.currentTimeMillis(), name)
+            }.onFailure { err ->
+                append("ERROR: ${err.message}")
+            }
+        }
+    }
+
+    fun restoreFromDriveUri(srcUri: android.net.Uri) {
+        val vmRunning = vmState.value.phase == VmPhase.RUNNING
+        val name = BackupManager.resolveDisplayName(app, srcUri)
+        startOperation("Restore ← Drive") { append ->
+            append("Source: $name")
+            BackupManager.importBackup(
+                context = app,
+                srcUri = srcUri,
+                apiClient = app.apiClient,
+                vmRunning = vmRunning,
+                onLog = append
+            ).onSuccess { payload ->
+                payload.vmConfig?.let { app.preferencesStore.saveVmConfig(it) }
+                payload.portRules?.let {
+                    app.preferencesStore.savePortRules(it)
+                    if (vmRunning) app.vmManager.syncPortRules(it)
+                }
+                if (payload.terminalReloaded) {
+                    terminalController.reloadFromDisk()
+                }
+                if (payload.workspaceFilesRestored > 0) {
+                    refreshWorkspace()
+                }
+            }.onFailure { err ->
+                append("ERROR: ${err.message}")
+            }
+        }
+    }
 
     private fun joinWorkspacePath(base: String, child: String): String {
         val b = base.trim('/')

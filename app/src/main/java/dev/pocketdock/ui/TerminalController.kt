@@ -720,6 +720,10 @@ class TerminalController(
         }
     }
 
+    fun reloadFromDisk() {
+        loadFromDisk()
+    }
+
     private fun loadFromDisk() {
         runCatching {
             if (!storeFile.exists()) return
