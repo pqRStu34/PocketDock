@@ -1,5 +1,6 @@
 {
   "user_agent": "PocketDock-MangaDexSync/1.0 (personal-test)",
+  "force_ipv4": true,
   "telegram_api_id": 0,
   "telegram_api_hash": "",
   "telegram_session_name": "mangadex_uploader",

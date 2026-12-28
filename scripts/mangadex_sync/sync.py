@@ -647,6 +647,17 @@ async def run_sync(args: argparse.Namespace, cfg: Dict[str, Any]) -> None:
         db.close()
 
 
+def enable_ipv4_only() -> None:
+    """Force urllib3/requests to use IPv4 (avoids 30s IPv6 timeouts in QEMU slirp)."""
+    try:
+        import socket
+        import urllib3.util.connection as urllib3_cn
+
+        urllib3_cn.allowed_gai_family = lambda: socket.AF_INET
+    except Exception:
+        pass
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="MangaDex -> PocketBase + Telegram MTProto sync")
     parser.add_argument("--config", default="config.json", help="Path to config.json")
@@ -664,6 +675,8 @@ def main() -> None:
     parser.add_argument("--yes", action="store_true", help="Confirm destructive action for --mode reset-db")
     args = parser.parse_args()
     cfg = load_config(args.config)
+    if cfg.get("force_ipv4", True):
+        enable_ipv4_only()
     asyncio.run(run_sync(args, cfg))
 
 
