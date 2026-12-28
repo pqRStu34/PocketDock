@@ -36,8 +36,13 @@ class MalResolver:
         user_agent: str = "PocketDock-MangaDexSync/1.0",
     ) -> None:
         self.db = db
-        self.mode = (mode or "none").strip().lower()
         self.mal_client_id = (mal_client_id or "").strip()
+        raw_mode = (mode or "none").strip().lower()
+        if raw_mode == "jikan" and self.mal_client_id:
+            # Prefer the official MAL v2 API whenever a client ID is configured.
+            self.mode = "mal_v2"
+        else:
+            self.mode = raw_mode
         self.jikan_limiter = jikan_limiter
         self.mal_v2_limiter = mal_v2_limiter
         self.session = session or requests.Session()

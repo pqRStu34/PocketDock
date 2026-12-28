@@ -220,6 +220,30 @@ class TestMalResolver(unittest.TestCase):
         self.assertEqual(r.resolve(manga), (42, "cache:jikan"))
         self.assertEqual(sess.get.call_count, 2)
 
+    def test_client_id_prefers_mal_v2_over_jikan(self) -> None:
+        sess = MagicMock()
+        sess.headers = {}
+        resp_ok = MagicMock(status_code=200)
+        resp_ok.json.return_value = {
+            "data": [{"node": {"id": 314, "title": "Green Boy", "alternative_titles": {}}}]
+        }
+        sess.get.return_value = resp_ok
+
+        r = MalResolver(
+            self.db,
+            mode="jikan",
+            mal_client_id="my_real_client_id",
+            jikan_limiter=self.lim,
+            mal_v2_limiter=self.lim,
+            session=sess,
+        )
+        self.assertEqual(r.mode, "mal_v2")
+        manga = {"id": "m-gb", "attributes": {"title": {"en": "Green Boy"}, "links": {}}}
+        self.assertEqual(r.resolve(manga), (314, "mal_v2"))
+        called_url = sess.get.call_args[0][0]
+        self.assertEqual(called_url, "https://api.myanimelist.net/v2/manga")
+        self.assertEqual(sess.get.call_args[1]["headers"]["X-MAL-CLIENT-ID"], "my_real_client_id")
+
 
 class TestCaptions(unittest.TestCase):
     def test_captions_parse_and_respect_limit(self) -> None:
