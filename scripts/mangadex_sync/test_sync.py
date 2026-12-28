@@ -23,7 +23,23 @@ except ModuleNotFoundError:
     class _RequestException(Exception):
         pass
 
+    class _ConnectionError(_RequestException):
+        pass
+
+    class _Timeout(_RequestException):
+        pass
+
+    class _ChunkedEncodingError(_RequestException):
+        pass
+
     fake_req.RequestException = _RequestException
+    fake_req.ConnectionError = _ConnectionError
+    fake_req.Timeout = _Timeout
+    fake_req.exceptions = types.SimpleNamespace(
+        ConnectionError=_ConnectionError,
+        Timeout=_Timeout,
+        ChunkedEncodingError=_ChunkedEncodingError,
+    )
     fake_req.Response = object
     fake_req.Session = object
     sys.modules["requests"] = fake_req
@@ -465,6 +481,25 @@ class TestYearlyBatchAndAllCovers(unittest.TestCase):
         ns_override = types.SimpleNamespace(year_from=1997, year_to=1997, status="ongoing")
         self.assertEqual(resolve_year_range(ns_override, cfg), [1997])
         self.assertEqual(resolve_statuses(ns_override, cfg), ["ongoing"])
+
+    def test_retries_connection_error_on_get_and_download(self) -> None:
+        import requests
+
+        sess = MagicMock()
+        sess.headers = {}
+        ok_json = MagicMock(status_code=200)
+        ok_json.json.return_value = {"data": [{"id": "t1"}]}
+        ok_bytes = MagicMock(status_code=200, content=b"jpeg-bytes")
+        sess.get.side_effect = [
+            requests.ConnectionError("Remote end closed connection without response"),
+            ok_json,
+            requests.Timeout("read timed out"),
+            ok_bytes,
+        ]
+        client = MangaDexClient("TestAgent/1.0", self.lim, self.lim, session=sess)
+        self.assertEqual(client.fetch_tags(), [{"id": "t1"}])
+        self.assertEqual(client.download_bytes("https://uploads.mangadex.org/covers/x/y.jpg"), b"jpeg-bytes")
+        self.assertEqual(sess.get.call_count, 4)
 
 
 if __name__ == "__main__":

@@ -80,6 +80,7 @@ class MangaDexClient:
         if not user_agent or not user_agent.strip():
             raise ValueError("MangaDex requires a non-empty User-Agent header")
         self.session = session or requests.Session()
+        self._owns_session = session is None
         self.session.headers.update({"User-Agent": user_agent.strip()})
         # MangaDex rejects requests with a Via header.
         self.session.headers.pop("Via", None)
@@ -87,6 +88,13 @@ class MangaDexClient:
         self.athome_limiter = athome_limiter
         self.timeout = timeout
         self._athome_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}
+
+    def _reset_connections(self) -> None:
+        if self._owns_session:
+            try:
+                self.session.close()
+            except Exception:
+                pass
 
     def _get(
         self,
@@ -99,7 +107,15 @@ class MangaDexClient:
         active = limiter or self.api_limiter
         for attempt in range(1, max_retries + 1):
             active.wait()
-            resp = self.session.get(url, params=params, timeout=self.timeout)
+            try:
+                resp = self.session.get(url, params=params, timeout=self.timeout)
+            except (requests.ConnectionError, requests.Timeout, requests.exceptions.ChunkedEncodingError) as exc:
+                self._reset_connections()
+                if attempt == max_retries:
+                    raise
+                delay = active.backoff(None, attempt=attempt)
+                print(f"[mangadex] connection dropped ({exc}); retrying in {delay:.1f}s (attempt {attempt}/{max_retries})")
+                continue
             if resp.status_code == 403:
                 raise MangaDexBlockedError(
                     f"HTTP 403 from MangaDex at {url}; stopping cleanly to avoid extending IP block."
@@ -360,12 +376,35 @@ class MangaDexClient:
         self._athome_cache[chapter_id] = (time.time(), data)
         return data
 
-    def download_bytes(self, url: str) -> bytes:
-        resp = self.session.get(url, timeout=60.0)
-        if resp.status_code == 403:
-            raise MangaDexBlockedError(f"HTTP 403 downloading {url}")
-        resp.raise_for_status()
-        return resp.content
+    def download_bytes(self, url: str, max_retries: int = 4) -> bytes:
+        for attempt in range(1, max_retries + 1):
+            try:
+                resp = self.session.get(url, timeout=60.0)
+            except (requests.ConnectionError, requests.Timeout, requests.exceptions.ChunkedEncodingError) as exc:
+                self._reset_connections()
+                if attempt == max_retries:
+                    raise
+                delay = self.api_limiter.backoff(None, attempt=attempt)
+                print(f"[mangadex] download dropped ({exc}); retrying in {delay:.1f}s (attempt {attempt}/{max_retries})")
+                continue
+            if resp.status_code == 403:
+                raise MangaDexBlockedError(f"HTTP 403 downloading {url}")
+            if resp.status_code == 429:
+                retry_after = self._parse_retry_after(resp)
+                delay = self.api_limiter.backoff(retry_after, attempt=attempt, jitter_max=3.0)
+                print(f"[mangadex] 429 downloading {url}; cooling down {delay:.1f}s (attempt {attempt}/{max_retries})")
+                if attempt == max_retries:
+                    resp.raise_for_status()
+                continue
+            if resp.status_code >= 500:
+                delay = self.api_limiter.backoff(None, attempt=attempt)
+                print(f"[mangadex] HTTP {resp.status_code} downloading {url}; retrying in {delay:.1f}s")
+                if attempt == max_retries:
+                    resp.raise_for_status()
+                continue
+            resp.raise_for_status()
+            return resp.content
+        raise RuntimeError(f"Exhausted download retries for {url}")
 
     def cover_url(self, manga_id: str, filename: str) -> str:
         return f"{MANGADEX_UPLOADS}/covers/{manga_id}/{filename}"
