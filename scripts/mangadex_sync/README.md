@@ -1,27 +1,29 @@
-# MangaDex → Telegram MTProto → Telegram Serverless SQLite
+# MangaDex → PocketBase + Telegram MTProto (`mangavault`)
 
-Rate-limited, resumable Python ingestion pipeline designed for PocketDock's **Files** tab, defaulting to **English-only chapters & English-available manga** (`translated_languages: ["en"]`, `only_manga_with_lang: true`).
+Rate-limited, resumable Python pipeline for PocketDock's **Files** tab, defaulting to **English-only chapters & English-available manga** (`translated_languages: ["en"]`, `only_manga_with_lang: true`).
 
-## Files
-- `requirements.txt` — pure-Python (`requests`, `telethon`) for fast Alpine ARM64 install.
-- `config.example.json` — copy to `config.json` and fill in your credentials.
-- `login_mtproto.py` — one-time interactive OTP / 2FA login (run in **Terminal** tab).
-- `sync.py` — main runner (`--mode test`, `--mode metadata`, `--mode manga --id <uuid>`, `--mode status`, `--lang en`).
-- `lookup.py` — bidirectional lookup by `--md-page-id`, `--tg-id`, or `--mal-id`.
-- `tgcloud/` — Telegram Serverless (`sdk/db`) bot receiving `channel_post` updates from your human MTProto account.
+- **Database:** Local **PocketBase** (`http://127.0.0.1:8090`) — auto-creates `md_tags`, `md_manga`, `md_covers`, `md_chapters`, and `md_pages` collections with indexes and lossless `raw_json` (easy to migrate to Supabase Postgres later).
+- **Storage:** Private Telegram channel (`mangavault`, via your existing `mangadex_uploader.session` MTProto session — no bot or `tgcloud` required!).
 
-## Quick Start on PocketDock
-1. Open **Files** tab → tap **+ Python**.
-2. Create folder `mangadex_sync`, import these files into it (and copy `config.example.json` → `config.json` with your `telegram_api_id`, `telegram_api_hash`, and private channel `-100...`).
-3. Tap **Run** (▶) on `requirements.txt`.
-4. Open **Terminal** tab:
-   ```sh
-   cd /var/lib/pocketdock/workspace/mangadex_sync
-   python3 login_mtproto.py
-   ```
-5. Deploy `tgcloud/` (see `tgcloud/README.md`), add the Serverless bot as Admin of the private channel, and send `/setchannel -100...` to it.
-6. Test with 3 English titles first:
-   ```sh
-   python3 sync.py --mode test
-   ```
-7. Run the full English metadata sync in **Files** tab (**BG** 🚀 button on `sync.py`, or Terminal: `python3 sync.py --mode metadata`).
+## Files Needed in PocketDock (`mangadex_sync/`)
+- `requirements.txt`, `config.json` (from `config.example.json`)
+- `rate_limiter.py`, `sync_db.py`, `mangadex_client.py`, `mal_client.py`, `telegram_mtproto.py`, `pocketbase_sync.py`
+- `login_mtproto.py`, `sync.py`, `lookup.py`
+- Keep your existing **`mangadex_uploader.session`** — no need to log in again!
+
+## Config Fields to Add to Existing `config.json`
+```json
+"telegram_upload_json_batches": false,
+"pocketbase_enabled": true,
+"pocketbase_url": "http://127.0.0.1:8090",
+"pocketbase_email": "thrajsingha11@gmail.com",
+"pocketbase_password": "YOUR_POCKETBASE_ADMIN_PASSWORD"
+```
+
+## Run
+```sh
+cd /var/lib/pocketdock/workspace/mangadex_sync
+rm -f state.db state.db-wal state.db-shm   # only once to re-send the 3 test manga
+python3 sync.py --mode test
+```
+Then refresh PocketBase (`http://127.0.0.1:8090/_/`) and open `md_tags`, `md_manga`, and `md_covers`!

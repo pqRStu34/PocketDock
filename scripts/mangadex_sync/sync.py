@@ -19,6 +19,7 @@ from mangadex_client import (
     extract_primary_title,
     format_md_timestamp,
 )
+from pocketbase_sync import PocketBaseClient
 from rate_limiter import RateLimiter
 from sync_db import SyncDB, make_md_page_id
 from telegram_mtproto import (
@@ -74,10 +75,15 @@ def build_chapter_record(ch_obj: Dict[str, Any], manga_id: str) -> Dict[str, Any
     }
 
 
-async def upload_tags_batch(md: MangaDexClient, tg: TelegramMtprotoUploader, db: SyncDB) -> None:
+async def upload_tags_batch(
+    md: MangaDexClient,
+    tg: Optional[TelegramMtprotoUploader],
+    db: SyncDB,
+    pb: Optional[PocketBaseClient],
+    *,
+    upload_tg_batches: bool,
+) -> None:
     tags = md.fetch_tags()
-    seq = db.next_seq("tags_seq")
-    name = f"batch_tags_{seq:05d}.json"
     items = [
         {
             "id": t["id"],
@@ -87,17 +93,26 @@ async def upload_tags_batch(md: MangaDexClient, tg: TelegramMtprotoUploader, db:
         }
         for t in tags
     ]
-    msg_id, _ = await tg.upload_json_batch("tags", name, {"kind": "tags", "items": items})
-    print(f"[sync] uploaded {len(items)} tags in {name} (msg_id={msg_id})")
+    if pb is not None:
+        for item in items:
+            pb.upsert_tag(item)
+        print(f"[pb] synced {len(items)} tags into md_tags")
+    if upload_tg_batches and tg is not None:
+        seq = db.next_seq("tags_seq")
+        name = f"batch_tags_{seq:05d}.json"
+        msg_id, _ = await tg.upload_json_batch("tags", name, {"kind": "tags", "items": items})
+        print(f"[tg] uploaded {len(items)} tags in {name} (msg_id={msg_id})")
 
 
 async def upload_cover(
     md: MangaDexClient,
     tg: TelegramMtprotoUploader,
     db: SyncDB,
+    pb: Optional[PocketBaseClient],
     manga_obj: Dict[str, Any],
     mal_id: Optional[int],
     edit_caption: bool,
+    channel_id: int,
 ) -> None:
     cov = extract_cover_info(manga_obj)
     if not cov or not cov["cover_id"] or db.has_cover(cov["cover_id"]):
@@ -122,15 +137,31 @@ async def upload_cover(
             volume=cov["volume"],
             tg_file_unique_id=doc_ref,
         )
-    msg_id, doc_ref = await tg.upload_bytes(img_bytes, filename=f"cover_{cov['filename']}", caption=cap, edit_caption_fn=edit_fn)
+    msg_id, doc_ref = await tg.upload_bytes(
+        img_bytes, filename=f"cover_{cov['filename']}", caption=cap, edit_caption_fn=edit_fn
+    )
     db.mark_cover(cov["cover_id"], manga_id, cov["filename"], msg_id, doc_ref)
-    print(f"[sync] uploaded cover for {manga_id} (msg_id={msg_id})")
+    if pb is not None:
+        pb.upsert_cover(
+            {
+                "cover_id": cov["cover_id"],
+                "manga_id": manga_id,
+                "mal_id": mal_id,
+                "volume": cov["volume"],
+                "filename": cov["filename"],
+                "tg_channel_id": channel_id,
+                "tg_msg_id": msg_id,
+                "tg_doc_id": doc_ref,
+            }
+        )
+    print(f"[tg] uploaded cover for {manga_id} (msg_id={msg_id})")
 
 
 async def upload_chapter_pages(
     md: MangaDexClient,
     tg: TelegramMtprotoUploader,
     db: SyncDB,
+    pb: Optional[PocketBaseClient],
     *,
     manga_id: str,
     mal_id: Optional[int],
@@ -138,6 +169,7 @@ async def upload_chapter_pages(
     quality: str,
     edit_caption: bool,
     channel_id: int,
+    upload_tg_batches: bool,
 ) -> None:
     chapter_id = chapter_obj["id"]
     at_home = md.fetch_at_home_server(chapter_id)
@@ -211,27 +243,32 @@ async def upload_chapter_pages(
             "tg_file_unique_id": doc_ref,
         }
         db.mark_page(rec)
+        if pb is not None:
+            pb.upsert_page(rec)
         page_records.append(rec)
-        print(f"[sync] uploaded page {idx}/{len(files)} ({md_page_id}) -> msg_id={msg_id}")
+        print(f"[tg] uploaded page {idx}/{len(files)} ({md_page_id}) -> msg_id={msg_id}")
 
-    # Post compact chapter page manifest JSON for permanent backup & audit.
-    manifest_name = f"batch_pages_{short_tag(chapter_id, 12)}.json"
-    await tg.upload_json_batch(
-        "pages",
-        manifest_name,
-        {"kind": "pages", "chapter_id": chapter_id, "manga_id": manga_id, "mal_id": mal_id, "items": page_records},
-    )
+    if upload_tg_batches:
+        manifest_name = f"batch_pages_{short_tag(chapter_id, 12)}.json"
+        await tg.upload_json_batch(
+            "pages",
+            manifest_name,
+            {"kind": "pages", "chapter_id": chapter_id, "manga_id": manga_id, "mal_id": mal_id, "items": page_records},
+        )
 
 
 async def flush_manga_batch(
     md: MangaDexClient,
     mal: MalResolver,
-    tg: TelegramMtprotoUploader,
+    tg: Optional[TelegramMtprotoUploader],
     db: SyncDB,
+    pb: Optional[PocketBaseClient],
     batch: List[Dict[str, Any]],
     *,
     upload_covers_flag: bool,
+    upload_tg_batches: bool,
     edit_caption: bool,
+    channel_id: int,
 ) -> None:
     if not batch:
         return
@@ -242,19 +279,53 @@ async def flush_manga_batch(
         mal_id, mal_source = mal.resolve(m)
         records.append(build_manga_record(m, stats_map.get(m["id"]), mal_id, mal_source))
 
-    seq = db.next_seq("batch_seq")
-    name = f"batch_manga_{seq:05d}.json"
-    msg_id, _ = await tg.upload_json_batch("manga", name, {"kind": "manga", "items": records})
-    db.mark_manga_batch(records, msg_id, name)
-    print(f"[sync] uploaded {len(records)} manga records in {name} (msg_id={msg_id})")
+    if pb is not None:
+        for rec in records:
+            pb.upsert_manga(rec)
+        print(f"[pb] synced {len(records)} manga records into md_manga")
+
+    msg_id = 0
+    name = ""
+    if upload_tg_batches and tg is not None:
+        seq = db.next_seq("batch_seq")
+        name = f"batch_manga_{seq:05d}.json"
+        msg_id, _ = await tg.upload_json_batch("manga", name, {"kind": "manga", "items": records})
+        print(f"[tg] uploaded {len(records)} manga records in {name} (msg_id={msg_id})")
+
+    db.mark_manga_batch(records, msg_id, name or "pocketbase")
 
     last_created = (batch[-1].get("attributes") or {}).get("createdAt")
     if last_created:
         db.set_state("manga_cursor_created_at", format_md_timestamp(last_created))
 
-    if upload_covers_flag:
+    if upload_covers_flag and tg is not None:
         for m, rec in zip(batch, records):
-            await upload_cover(md, tg, db, m, rec["mal_id"], edit_caption)
+            await upload_cover(md, tg, db, pb, m, rec["mal_id"], edit_caption, channel_id)
+
+
+async def flush_chapter_batch(
+    tg: Optional[TelegramMtprotoUploader],
+    db: SyncDB,
+    pb: Optional[PocketBaseClient],
+    ch_buf: List[Dict[str, Any]],
+    mal_id: Optional[int],
+    *,
+    upload_tg_batches: bool,
+) -> None:
+    if not ch_buf:
+        return
+    if pb is not None:
+        for rec in ch_buf:
+            pb.upsert_chapter(rec, mal_id=mal_id)
+        print(f"[pb] synced {len(ch_buf)} chapters into md_chapters")
+    msg_id = 0
+    name = ""
+    if upload_tg_batches and tg is not None:
+        seq = db.next_seq("chapter_seq")
+        name = f"batch_chapters_{seq:05d}.json"
+        msg_id, _ = await tg.upload_json_batch("chapters", name, {"kind": "chapters", "items": ch_buf})
+        print(f"[tg] uploaded {len(ch_buf)} chapters in {name} (msg_id={msg_id})")
+    db.mark_chapter_batch(ch_buf, msg_id, name or "pocketbase")
 
 
 async def run_sync(args: argparse.Namespace, cfg: Dict[str, Any]) -> None:
@@ -287,30 +358,50 @@ async def run_sync(args: argparse.Namespace, cfg: Dict[str, Any]) -> None:
             mal_v2_limiter=mal_lim,
             user_agent=ua,
         )
-        tg = TelegramMtprotoUploader(
-            api_id=int(cfg["telegram_api_id"]),
-            api_hash=str(cfg["telegram_api_hash"]),
-            session_name=str(cfg.get("telegram_session_name", "mangadex_uploader")),
-            channel_id=int(cfg["telegram_channel_id"]),
-            limiter=tg_lim,
-        )
 
-        await tg.connect()
+        pb: Optional[PocketBaseClient] = None
+        if cfg.get("pocketbase_enabled", True):
+            pb = PocketBaseClient(
+                base_url=str(cfg.get("pocketbase_url", "http://127.0.0.1:8090")),
+                email=str(cfg.get("pocketbase_email", "")),
+                password=str(cfg.get("pocketbase_password", "")),
+            )
+            pb.authenticate()
+            created = pb.ensure_collections()
+            if created:
+                print(f"[pb] created collections: {', '.join(created)}")
+            else:
+                print("[pb] connected (all md_* collections ready)")
+
+        upload_covers_flag = bool(cfg.get("upload_covers", True))
+        upload_pages_flag = bool(cfg.get("upload_pages", False))
+        upload_tg_batches = bool(cfg.get("telegram_upload_json_batches", False))
+        need_tg = upload_covers_flag or upload_pages_flag or upload_tg_batches
+        channel_id = int(cfg.get("telegram_channel_id", 0))
+
+        tg: Optional[TelegramMtprotoUploader] = None
+        if need_tg:
+            tg = TelegramMtprotoUploader(
+                api_id=int(cfg["telegram_api_id"]),
+                api_hash=str(cfg["telegram_api_hash"]),
+                session_name=str(cfg.get("telegram_session_name", "mangadex_uploader")),
+                channel_id=channel_id,
+                limiter=tg_lim,
+            )
+            await tg.connect()
+
         try:
             batch_cfg = cfg.get("batch_sizes") or {}
             manga_batch_size = max(1, int(batch_cfg.get("manga", 25)))
             ch_batch_size = max(1, int(batch_cfg.get("chapters", 50)))
-            upload_covers_flag = bool(cfg.get("upload_covers", True))
-            upload_pages_flag = bool(cfg.get("upload_pages", False))
             edit_caption = bool(cfg.get("edit_page_captions", False))
             quality = str(cfg.get("quality", "data"))
             langs = [args.lang] if args.lang else list(cfg.get("translated_languages") or ["en"])
             ratings = list(cfg.get("content_ratings") or ["safe", "suggestive", "erotica", "pornographic"])
-            channel_id = int(cfg["telegram_channel_id"])
 
             if args.mode in ("test", "metadata"):
                 if not db.get_state("tags_synced"):
-                    await upload_tags_batch(md, tg, db)
+                    await upload_tags_batch(md, tg, db, pb, upload_tg_batches=upload_tg_batches)
                     db.set_state("tags_synced", "1")
 
                 cursor = None if args.mode == "test" else db.get_state("manga_cursor_created_at")
@@ -329,16 +420,20 @@ async def run_sync(args: argparse.Namespace, cfg: Dict[str, Any]) -> None:
                     buf.append(m)
                     if len(buf) >= manga_batch_size:
                         await flush_manga_batch(
-                            md, mal, tg, db, buf,
+                            md, mal, tg, db, pb, buf,
                             upload_covers_flag=upload_covers_flag,
+                            upload_tg_batches=upload_tg_batches,
                             edit_caption=edit_caption,
+                            channel_id=channel_id,
                         )
                         buf.clear()
                 if buf:
                     await flush_manga_batch(
-                        md, mal, tg, db, buf,
+                        md, mal, tg, db, pb, buf,
                         upload_covers_flag=upload_covers_flag,
+                        upload_tg_batches=upload_tg_batches,
                         edit_caption=edit_caption,
+                        channel_id=channel_id,
                     )
 
             elif args.mode == "manga":
@@ -346,9 +441,11 @@ async def run_sync(args: argparse.Namespace, cfg: Dict[str, Any]) -> None:
                     raise SystemExit("--id <manga_uuid> is required for --mode manga")
                 m = md.fetch_manga(args.id)
                 await flush_manga_batch(
-                    md, mal, tg, db, [m],
+                    md, mal, tg, db, pb, [m],
                     upload_covers_flag=upload_covers_flag,
+                    upload_tg_batches=upload_tg_batches,
                     edit_caption=edit_caption,
+                    channel_id=channel_id,
                 )
                 mal_id, _ = mal.resolve(m)
                 ch_buf: List[Dict[str, Any]] = []
@@ -359,39 +456,37 @@ async def run_sync(args: argparse.Namespace, cfg: Dict[str, Any]) -> None:
                 ):
                     ch_buf.append(build_chapter_record(ch, args.id))
                     if len(ch_buf) >= ch_batch_size:
-                        seq = db.next_seq("chapter_seq")
-                        name = f"batch_chapters_{seq:05d}.json"
-                        msg_id, _ = await tg.upload_json_batch("chapters", name, {"kind": "chapters", "items": ch_buf})
-                        db.mark_chapter_batch(ch_buf, msg_id, name)
-                        print(f"[sync] uploaded {len(ch_buf)} chapters in {name} (msg_id={msg_id})")
+                        await flush_chapter_batch(
+                            tg, db, pb, ch_buf, mal_id, upload_tg_batches=upload_tg_batches
+                        )
                         ch_buf.clear()
-                    if upload_pages_flag:
+                    if upload_pages_flag and tg is not None:
                         await upload_chapter_pages(
-                            md, tg, db,
+                            md, tg, db, pb,
                             manga_id=args.id,
                             mal_id=mal_id,
                             chapter_obj=ch,
                             quality=quality,
                             edit_caption=edit_caption,
                             channel_id=channel_id,
+                            upload_tg_batches=upload_tg_batches,
                         )
                 if ch_buf:
-                    seq = db.next_seq("chapter_seq")
-                    name = f"batch_chapters_{seq:05d}.json"
-                    msg_id, _ = await tg.upload_json_batch("chapters", name, {"kind": "chapters", "items": ch_buf})
-                    db.mark_chapter_batch(ch_buf, msg_id, name)
-                    print(f"[sync] uploaded {len(ch_buf)} chapters in {name} (msg_id={msg_id})")
+                    await flush_chapter_batch(
+                        tg, db, pb, ch_buf, mal_id, upload_tg_batches=upload_tg_batches
+                    )
         except MangaDexBlockedError as exc:
             print(f"[ABORT] {exc}", file=sys.stderr)
             raise SystemExit(2)
         finally:
-            await tg.close()
+            if tg is not None:
+                await tg.close()
     finally:
         db.close()
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="MangaDex -> Telegram MTProto -> Serverless SQLite sync")
+    parser = argparse.ArgumentParser(description="MangaDex -> PocketBase + Telegram MTProto sync")
     parser.add_argument("--config", default="config.json", help="Path to config.json")
     parser.add_argument("--mode", choices=["test", "metadata", "manga", "status"], default="test")
     parser.add_argument("--id", help="MangaDex manga UUID for --mode manga")

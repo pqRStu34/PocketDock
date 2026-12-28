@@ -29,6 +29,7 @@ except ModuleNotFoundError:
 
 from mal_client import MalResolver
 from mangadex_client import MangaDexBlockedError, MangaDexClient, extract_primary_title
+from pocketbase_sync import PocketBaseClient, pb_record_id
 from rate_limiter import RateLimiter
 from sync_db import SyncDB, make_md_page_id
 from telegram_mtproto import (
@@ -246,6 +247,43 @@ class TestCaptions(unittest.TestCase):
 
         bat = build_batch_caption("manga", "batch_manga_00001.json", 25)
         self.assertEqual(json.loads(bat.split("\n", 1)[0])["k"], "manga")
+
+
+class TestPocketBaseClient(unittest.TestCase):
+    def test_pb_record_id_is_deterministic_15_hex(self) -> None:
+        a = pb_record_id("ch-111:data:0001:1-abc.png")
+        b = pb_record_id("ch-111:data:0001:1-abc.png")
+        c = pb_record_id("ch-111:data:0002:2-def.png")
+        self.assertEqual(a, b)
+        self.assertNotEqual(a, c)
+        self.assertEqual(len(a), 15)
+        self.assertRegex(a, r"^[0-9a-f]{15}$")
+
+    def test_auth_ensure_collections_and_upsert(self) -> None:
+        sess = MagicMock()
+        auth_resp = MagicMock(status_code=200)
+        auth_resp.json.return_value = {"token": "tok_abc"}
+        sess.post.return_value = auth_resp
+
+        # GET missing collection -> 404, POST create -> 200 (x5 collections)
+        # PATCH missing record -> 404, POST create record -> 200
+        # PATCH existing record -> 200
+        not_found = MagicMock(status_code=404, text="not found")
+        ok = MagicMock(status_code=200, text="{}")
+        responses = []
+        for _ in range(5):
+            responses.extend([not_found, ok])
+        responses.extend([not_found, ok, ok])
+        sess.request.side_effect = responses
+
+        pb = PocketBaseClient("http://127.0.0.1:8090", "admin@example.com", "pw", session=sess)
+        created = pb.ensure_collections()
+        self.assertEqual(created, ["md_tags", "md_manga", "md_covers", "md_chapters", "md_pages"])
+
+        rid1 = pb.upsert_manga({"id": "m1", "title": "Test", "mal_id": 123, "raw_json": {"ok": True}})
+        rid2 = pb.upsert_manga({"id": "m1", "title": "Test2", "mal_id": 123, "raw_json": {"ok": True}})
+        self.assertEqual(rid1, rid2)
+        self.assertEqual(rid1, pb_record_id("m1"))
 
 
 if __name__ == "__main__":
