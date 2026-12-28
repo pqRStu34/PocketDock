@@ -1,0 +1,406 @@
+"""Main resumable MangaDex -> Telegram MTProto -> Serverless SQLite sync runner."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import hashlib
+import json
+import sys
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from mal_client import MalResolver
+from mangadex_client import (
+    MangaDexBlockedError,
+    MangaDexClient,
+    extract_cover_info,
+    extract_links,
+    extract_primary_title,
+    format_md_timestamp,
+)
+from rate_limiter import RateLimiter
+from sync_db import SyncDB, make_md_page_id
+from telegram_mtproto import (
+    TelegramMtprotoUploader,
+    build_cover_caption,
+    build_page_caption,
+    short_tag,
+)
+
+
+def load_config(path: str) -> Dict[str, Any]:
+    cfg_path = Path(path)
+    if not cfg_path.exists():
+        raise SystemExit(
+            f"Config not found: {cfg_path}. Copy config.example.json to config.json and configure credentials."
+        )
+    return json.loads(cfg_path.read_text(encoding="utf-8"))
+
+
+def build_manga_record(manga_obj: Dict[str, Any], stats_obj: Any, mal_id: Optional[int], mal_source: str) -> Dict[str, Any]:
+    attrs = manga_obj.get("attributes") or {}
+    links = extract_links(manga_obj)
+    return {
+        "id": manga_obj["id"],
+        "title": extract_primary_title(manga_obj),
+        "mal_id": mal_id,
+        "mal_source": mal_source,
+        "anilist_id": str(links["al"]) if links.get("al") is not None else None,
+        "status": attrs.get("status"),
+        "year": attrs.get("year"),
+        "content_rating": attrs.get("contentRating"),
+        "original_language": attrs.get("originalLanguage"),
+        "created_at": attrs.get("createdAt"),
+        "updated_at": attrs.get("updatedAt"),
+        "stats": stats_obj,
+        "raw_json": manga_obj,
+    }
+
+
+def build_chapter_record(ch_obj: Dict[str, Any], manga_id: str) -> Dict[str, Any]:
+    attrs = ch_obj.get("attributes") or {}
+    return {
+        "id": ch_obj["id"],
+        "manga_id": manga_id,
+        "volume": attrs.get("volume"),
+        "chapter": attrs.get("chapter"),
+        "title": attrs.get("title"),
+        "lang": attrs.get("translatedLanguage"),
+        "pages_count": int(attrs.get("pages") or 0),
+        "publish_at": attrs.get("publishAt"),
+        "updated_at": attrs.get("updatedAt"),
+        "raw_json": ch_obj,
+    }
+
+
+async def upload_tags_batch(md: MangaDexClient, tg: TelegramMtprotoUploader, db: SyncDB) -> None:
+    tags = md.fetch_tags()
+    seq = db.next_seq("tags_seq")
+    name = f"batch_tags_{seq:05d}.json"
+    items = [
+        {
+            "id": t["id"],
+            "name": ((t.get("attributes") or {}).get("name") or {}).get("en") or t["id"],
+            "group_name": (t.get("attributes") or {}).get("group") or "",
+            "raw_json": t,
+        }
+        for t in tags
+    ]
+    msg_id, _ = await tg.upload_json_batch("tags", name, {"kind": "tags", "items": items})
+    print(f"[sync] uploaded {len(items)} tags in {name} (msg_id={msg_id})")
+
+
+async def upload_cover(
+    md: MangaDexClient,
+    tg: TelegramMtprotoUploader,
+    db: SyncDB,
+    manga_obj: Dict[str, Any],
+    mal_id: Optional[int],
+    edit_caption: bool,
+) -> None:
+    cov = extract_cover_info(manga_obj)
+    if not cov or not cov["cover_id"] or db.has_cover(cov["cover_id"]):
+        return
+    manga_id = manga_obj["id"]
+    url = md.cover_url(manga_id, cov["filename"])
+    img_bytes = md.download_bytes(url)
+    cap = build_cover_caption(
+        cover_id=cov["cover_id"],
+        manga_id=manga_id,
+        mal_id=mal_id,
+        filename=cov["filename"],
+        volume=cov["volume"],
+    )
+    edit_fn = None
+    if edit_caption:
+        edit_fn = lambda doc_ref: build_cover_caption(
+            cover_id=cov["cover_id"],
+            manga_id=manga_id,
+            mal_id=mal_id,
+            filename=cov["filename"],
+            volume=cov["volume"],
+            tg_file_unique_id=doc_ref,
+        )
+    msg_id, doc_ref = await tg.upload_bytes(img_bytes, filename=f"cover_{cov['filename']}", caption=cap, edit_caption_fn=edit_fn)
+    db.mark_cover(cov["cover_id"], manga_id, cov["filename"], msg_id, doc_ref)
+    print(f"[sync] uploaded cover for {manga_id} (msg_id={msg_id})")
+
+
+async def upload_chapter_pages(
+    md: MangaDexClient,
+    tg: TelegramMtprotoUploader,
+    db: SyncDB,
+    *,
+    manga_id: str,
+    mal_id: Optional[int],
+    chapter_obj: Dict[str, Any],
+    quality: str,
+    edit_caption: bool,
+    channel_id: int,
+) -> None:
+    chapter_id = chapter_obj["id"]
+    at_home = md.fetch_at_home_server(chapter_id)
+    base_url = at_home["baseUrl"].rstrip("/")
+    ch_meta = at_home.get("chapter") or {}
+    ch_hash = ch_meta.get("hash") or ""
+    files = list(ch_meta.get("dataSaver" if quality == "data-saver" else "data") or [])
+    if not ch_hash or not files:
+        print(f"[sync] chapter {chapter_id} has no downloadable pages (external or empty)")
+        return
+
+    page_records: List[Dict[str, Any]] = []
+    for idx, filename in enumerate(files, start=1):
+        md_page_id = make_md_page_id(chapter_id, quality, idx, filename)
+        existing = db.get_by_md_page_id(md_page_id)
+        if existing:
+            page_records.append(existing)
+            continue
+
+        img_url = f"{base_url}/{quality}/{ch_hash}/{filename}"
+        try:
+            img_bytes = md.download_bytes(img_url)
+        except Exception:
+            # Refresh signed at-home baseUrl once if it expired.
+            at_home = md.fetch_at_home_server(chapter_id, force_refresh=True)
+            base_url = at_home["baseUrl"].rstrip("/")
+            img_bytes = md.download_bytes(f"{base_url}/{quality}/{ch_hash}/{filename}")
+
+        sha256 = hashlib.sha256(img_bytes).hexdigest()
+        cap = build_page_caption(
+            md_page_id=md_page_id,
+            manga_id=manga_id,
+            chapter_id=chapter_id,
+            mal_id=mal_id,
+            quality=quality,
+            page_index=idx,
+            byte_size=len(img_bytes),
+            filename=filename,
+        )
+        edit_fn = None
+        if edit_caption:
+            edit_fn = lambda doc_ref: build_page_caption(
+                md_page_id=md_page_id,
+                manga_id=manga_id,
+                chapter_id=chapter_id,
+                mal_id=mal_id,
+                quality=quality,
+                page_index=idx,
+                byte_size=len(img_bytes),
+                filename=filename,
+                tg_file_unique_id=doc_ref,
+            )
+        msg_id, doc_ref = await tg.upload_bytes(
+            img_bytes,
+            filename=f"{short_tag(chapter_id)}_{idx:04d}_{filename}",
+            caption=cap,
+            edit_caption_fn=edit_fn,
+        )
+        rec = {
+            "md_page_id": md_page_id,
+            "chapter_id": chapter_id,
+            "manga_id": manga_id,
+            "mal_id": mal_id,
+            "quality": quality,
+            "page_index": idx,
+            "filename": filename,
+            "sha256": sha256,
+            "byte_size": len(img_bytes),
+            "tg_channel_id": channel_id,
+            "tg_msg_id": msg_id,
+            "tg_file_unique_id": doc_ref,
+        }
+        db.mark_page(rec)
+        page_records.append(rec)
+        print(f"[sync] uploaded page {idx}/{len(files)} ({md_page_id}) -> msg_id={msg_id}")
+
+    # Post compact chapter page manifest JSON for permanent backup & audit.
+    manifest_name = f"batch_pages_{short_tag(chapter_id, 12)}.json"
+    await tg.upload_json_batch(
+        "pages",
+        manifest_name,
+        {"kind": "pages", "chapter_id": chapter_id, "manga_id": manga_id, "mal_id": mal_id, "items": page_records},
+    )
+
+
+async def flush_manga_batch(
+    md: MangaDexClient,
+    mal: MalResolver,
+    tg: TelegramMtprotoUploader,
+    db: SyncDB,
+    batch: List[Dict[str, Any]],
+    *,
+    upload_covers_flag: bool,
+    edit_caption: bool,
+) -> None:
+    if not batch:
+        return
+    ids = [m["id"] for m in batch]
+    stats_map = md.fetch_statistics_batch(ids)
+    records: List[Dict[str, Any]] = []
+    for m in batch:
+        mal_id, mal_source = mal.resolve(m)
+        records.append(build_manga_record(m, stats_map.get(m["id"]), mal_id, mal_source))
+
+    seq = db.next_seq("batch_seq")
+    name = f"batch_manga_{seq:05d}.json"
+    msg_id, _ = await tg.upload_json_batch("manga", name, {"kind": "manga", "items": records})
+    db.mark_manga_batch(records, msg_id, name)
+    print(f"[sync] uploaded {len(records)} manga records in {name} (msg_id={msg_id})")
+
+    last_created = (batch[-1].get("attributes") or {}).get("createdAt")
+    if last_created:
+        db.set_state("manga_cursor_created_at", format_md_timestamp(last_created))
+
+    if upload_covers_flag:
+        for m, rec in zip(batch, records):
+            await upload_cover(md, tg, db, m, rec["mal_id"], edit_caption)
+
+
+async def run_sync(args: argparse.Namespace, cfg: Dict[str, Any]) -> None:
+    db = SyncDB(cfg.get("db_path", "state.db"))
+    try:
+        if args.mode == "status":
+            print(json.dumps(db.summary(), indent=2))
+            return
+
+        rl = cfg.get("rate_limits") or {}
+        md_lim = RateLimiter(db, "mangadex", rl.get("mangadex_min_interval_sec", 0.25))
+        ah_lim = RateLimiter(db, "mangadex_athome", rl.get("mangadex_athome_min_interval_sec", 1.65))
+        jikan_lim = RateLimiter(db, "jikan", rl.get("jikan_min_interval_sec", 1.1))
+        mal_lim = RateLimiter(db, "mal_v2", rl.get("mal_v2_min_interval_sec", 1.0))
+        tg_lim = RateLimiter(
+            db,
+            "telegram",
+            rl.get("telegram_min_interval_sec", 3.2),
+            cooldown_every=int(rl.get("telegram_cooldown_every", 100)),
+            cooldown_sec=float(rl.get("telegram_cooldown_sec", 15.0)),
+        )
+
+        ua = cfg.get("user_agent", "PocketDock-MangaDexSync/1.0 (personal-test)")
+        md = MangaDexClient(ua, md_lim, ah_lim)
+        mal = MalResolver(
+            db,
+            mode=cfg.get("mal_fallback", "none"),
+            mal_client_id=cfg.get("mal_client_id", ""),
+            jikan_limiter=jikan_lim,
+            mal_v2_limiter=mal_lim,
+            user_agent=ua,
+        )
+        tg = TelegramMtprotoUploader(
+            api_id=int(cfg["telegram_api_id"]),
+            api_hash=str(cfg["telegram_api_hash"]),
+            session_name=str(cfg.get("telegram_session_name", "mangadex_uploader")),
+            channel_id=int(cfg["telegram_channel_id"]),
+            limiter=tg_lim,
+        )
+
+        await tg.connect()
+        try:
+            batch_cfg = cfg.get("batch_sizes") or {}
+            manga_batch_size = max(1, int(batch_cfg.get("manga", 25)))
+            ch_batch_size = max(1, int(batch_cfg.get("chapters", 50)))
+            upload_covers_flag = bool(cfg.get("upload_covers", True))
+            upload_pages_flag = bool(cfg.get("upload_pages", False))
+            edit_caption = bool(cfg.get("edit_page_captions", False))
+            quality = str(cfg.get("quality", "data"))
+            langs = [args.lang] if args.lang else list(cfg.get("translated_languages") or ["en"])
+            ratings = list(cfg.get("content_ratings") or ["safe", "suggestive", "erotica", "pornographic"])
+            channel_id = int(cfg["telegram_channel_id"])
+
+            if args.mode in ("test", "metadata"):
+                if not db.get_state("tags_synced"):
+                    await upload_tags_batch(md, tg, db)
+                    db.set_state("tags_synced", "1")
+
+                cursor = None if args.mode == "test" else db.get_state("manga_cursor_created_at")
+                limit_total = args.limit if args.limit is not None else (3 if args.mode == "test" else None)
+
+                buf: List[Dict[str, Any]] = []
+                for m in md.iter_manga(
+                    content_ratings=ratings,
+                    available_translated_languages=langs if cfg.get("only_manga_with_lang", True) else None,
+                    created_at_since=cursor,
+                    limit_total=limit_total,
+                ):
+                    updated = (m.get("attributes") or {}).get("updatedAt")
+                    if args.mode != "test" and db.is_manga_synced(m["id"], updated):
+                        continue
+                    buf.append(m)
+                    if len(buf) >= manga_batch_size:
+                        await flush_manga_batch(
+                            md, mal, tg, db, buf,
+                            upload_covers_flag=upload_covers_flag,
+                            edit_caption=edit_caption,
+                        )
+                        buf.clear()
+                if buf:
+                    await flush_manga_batch(
+                        md, mal, tg, db, buf,
+                        upload_covers_flag=upload_covers_flag,
+                        edit_caption=edit_caption,
+                    )
+
+            elif args.mode == "manga":
+                if not args.id:
+                    raise SystemExit("--id <manga_uuid> is required for --mode manga")
+                m = md.fetch_manga(args.id)
+                await flush_manga_batch(
+                    md, mal, tg, db, [m],
+                    upload_covers_flag=upload_covers_flag,
+                    edit_caption=edit_caption,
+                )
+                mal_id, _ = mal.resolve(m)
+                ch_buf: List[Dict[str, Any]] = []
+                for ch in md.iter_manga_chapters(
+                    args.id,
+                    translated_languages=langs,
+                    content_ratings=ratings,
+                ):
+                    ch_buf.append(build_chapter_record(ch, args.id))
+                    if len(ch_buf) >= ch_batch_size:
+                        seq = db.next_seq("chapter_seq")
+                        name = f"batch_chapters_{seq:05d}.json"
+                        msg_id, _ = await tg.upload_json_batch("chapters", name, {"kind": "chapters", "items": ch_buf})
+                        db.mark_chapter_batch(ch_buf, msg_id, name)
+                        print(f"[sync] uploaded {len(ch_buf)} chapters in {name} (msg_id={msg_id})")
+                        ch_buf.clear()
+                    if upload_pages_flag:
+                        await upload_chapter_pages(
+                            md, tg, db,
+                            manga_id=args.id,
+                            mal_id=mal_id,
+                            chapter_obj=ch,
+                            quality=quality,
+                            edit_caption=edit_caption,
+                            channel_id=channel_id,
+                        )
+                if ch_buf:
+                    seq = db.next_seq("chapter_seq")
+                    name = f"batch_chapters_{seq:05d}.json"
+                    msg_id, _ = await tg.upload_json_batch("chapters", name, {"kind": "chapters", "items": ch_buf})
+                    db.mark_chapter_batch(ch_buf, msg_id, name)
+                    print(f"[sync] uploaded {len(ch_buf)} chapters in {name} (msg_id={msg_id})")
+        except MangaDexBlockedError as exc:
+            print(f"[ABORT] {exc}", file=sys.stderr)
+            raise SystemExit(2)
+        finally:
+            await tg.close()
+    finally:
+        db.close()
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="MangaDex -> Telegram MTProto -> Serverless SQLite sync")
+    parser.add_argument("--config", default="config.json", help="Path to config.json")
+    parser.add_argument("--mode", choices=["test", "metadata", "manga", "status"], default="test")
+    parser.add_argument("--id", help="MangaDex manga UUID for --mode manga")
+    parser.add_argument("--limit", type=int, default=None, help="Optional cap on number of manga fetched")
+    parser.add_argument("--lang", default=None, help="Override translated language (default from config.json, e.g. en)")
+    args = parser.parse_args()
+    cfg = load_config(args.config)
+    asyncio.run(run_sync(args, cfg))
+
+
+if __name__ == "__main__":
+    main()

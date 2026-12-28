@@ -1,0 +1,30 @@
+{
+  "user_agent": "PocketDock-MangaDexSync/1.0 (personal-test)",
+  "telegram_api_id": 0,
+  "telegram_api_hash": "",
+  "telegram_session_name": "mangadex_uploader",
+  "telegram_channel_id": -1000000000000,
+  "upload_covers": true,
+  "upload_pages": false,
+  "edit_page_captions": false,
+  "quality": "data",
+  "translated_languages": ["en"],
+  "only_manga_with_lang": true,
+  "content_ratings": ["safe", "suggestive", "erotica", "pornographic"],
+  "mal_fallback": "jikan",
+  "mal_client_id": "",
+  "db_path": "state.db",
+  "batch_sizes": {
+    "manga": 25,
+    "chapters": 50
+  },
+  "rate_limits": {
+    "mangadex_min_interval_sec": 0.25,
+    "mangadex_athome_min_interval_sec": 1.65,
+    "jikan_min_interval_sec": 1.1,
+    "mal_v2_min_interval_sec": 1.0,
+    "telegram_min_interval_sec": 3.2,
+    "telegram_cooldown_every": 100,
+    "telegram_cooldown_sec": 15.0
+  }
+}
