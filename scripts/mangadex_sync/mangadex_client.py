@@ -102,7 +102,7 @@ class MangaDexClient:
         *,
         params: Any = None,
         limiter: Optional[RateLimiter] = None,
-        max_retries: int = 4,
+        max_retries: int = 8,
     ) -> Dict[str, Any]:
         active = limiter or self.api_limiter
         for attempt in range(1, max_retries + 1):
@@ -376,7 +376,7 @@ class MangaDexClient:
         self._athome_cache[chapter_id] = (time.time(), data)
         return data
 
-    def download_bytes(self, url: str, max_retries: int = 4) -> bytes:
+    def download_bytes(self, url: str, max_retries: int = 8) -> bytes:
         for attempt in range(1, max_retries + 1):
             try:
                 resp = self.session.get(url, timeout=60.0)
