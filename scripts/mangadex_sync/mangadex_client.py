@@ -378,6 +378,7 @@ class MangaDexClient:
 
     def download_bytes(self, url: str, max_retries: int = 8) -> bytes:
         for attempt in range(1, max_retries + 1):
+            self.api_limiter.wait()
             try:
                 resp = self.session.get(url, timeout=60.0)
             except (requests.ConnectionError, requests.Timeout, requests.exceptions.ChunkedEncodingError) as exc:

@@ -485,6 +485,8 @@ class TestYearlyBatchAndAllCovers(unittest.TestCase):
     def test_retries_connection_error_on_get_and_download(self) -> None:
         import requests
 
+        clock = FakeClock()
+        lim = RateLimiter(self.db, "md_retry", 0.0, clock=clock, sleeper=clock.sleep)
         sess = MagicMock()
         sess.headers = {}
         ok_json = MagicMock(status_code=200)
@@ -496,9 +498,12 @@ class TestYearlyBatchAndAllCovers(unittest.TestCase):
             requests.Timeout("read timed out"),
             ok_bytes,
         ]
-        client = MangaDexClient("TestAgent/1.0", self.lim, self.lim, session=sess)
+        client = MangaDexClient("TestAgent/1.0", lim, lim, session=sess)
         self.assertEqual(client.fetch_tags(), [{"id": "t1"}])
+        slept_after_get = len(clock.slept)
+        self.assertGreaterEqual(slept_after_get, 1)
         self.assertEqual(client.download_bytes("https://uploads.mangadex.org/covers/x/y.jpg"), b"jpeg-bytes")
+        self.assertGreater(len(clock.slept), slept_after_get)
         self.assertEqual(sess.get.call_count, 4)
 
     def test_select_covers_one_per_volume_and_preserves_synced(self) -> None:
