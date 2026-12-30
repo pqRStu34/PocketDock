@@ -141,6 +141,30 @@ class TelegramMtprotoUploader:
         self.limiter = limiter
         self._client = None
         self._entity = None
+        self._clock_stop = None
+        self._clock_thread = None
+
+    def _start_clock_watchdog(self) -> None:
+        import threading
+
+        if self._clock_thread is not None and self._clock_thread.is_alive():
+            return
+        stop_ev = threading.Event()
+        self._clock_stop = stop_ev
+
+        def _loop() -> None:
+            while not stop_ev.wait(60.0):
+                sync_clock_if_drifted()
+
+        t = threading.Thread(target=_loop, name="pd-clock-sync", daemon=True)
+        t.start()
+        self._clock_thread = t
+
+    def _stop_clock_watchdog(self) -> None:
+        if self._clock_stop is not None:
+            self._clock_stop.set()
+            self._clock_stop = None
+        self._clock_thread = None
 
     async def connect(self) -> None:
         from telethon import TelegramClient
@@ -153,8 +177,10 @@ class TelegramMtprotoUploader:
                 "MTProto session not authorized yet. Run `python3 login_mtproto.py` once in the Terminal tab."
             )
         self._entity = await self._client.get_entity(self.channel_id)
+        self._start_clock_watchdog()
 
     async def close(self) -> None:
+        self._stop_clock_watchdog()
         if self._client is not None:
             await self._client.disconnect()
             self._client = None
@@ -200,12 +226,15 @@ class TelegramMtprotoUploader:
             for attempt in range(1, max_attempts + 1):
                 self.limiter.wait()
                 try:
-                    msg = await self._client.send_file(
-                        self._entity,
-                        tmp_path,
-                        caption=caption[:CAPTION_LIMIT],
-                        force_document=True,
-                        attributes=[types.DocumentAttributeFilename(file_name=filename)],
+                    msg = await asyncio.wait_for(
+                        self._client.send_file(
+                            self._entity,
+                            tmp_path,
+                            caption=caption[:CAPTION_LIMIT],
+                            force_document=True,
+                            attributes=[types.DocumentAttributeFilename(file_name=filename)],
+                        ),
+                        timeout=180.0,
                     )
                     break
                 except errors.FloodWaitError as e:
