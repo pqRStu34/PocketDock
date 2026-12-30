@@ -88,6 +88,40 @@ def build_batch_caption(kind: str, batch_name: str, count: int) -> str:
     return caption[:CAPTION_LIMIT]
 
 
+def sync_clock_if_drifted(max_skew_sec: float = 15.0) -> Optional[float]:
+    """Fix QEMU guest clock drift (>15s behind real UTC) using an HTTPS Date header.
+
+    Uses HTTPS instead of UDP NTP so it works on mobile networks that block UDP 123.
+    No-ops safely if already synced, offline, or not running as root.
+    """
+    import datetime
+    import email.utils
+    import subprocess
+    import urllib.request
+
+    for url in ("https://api.mangadex.org/ping", "https://www.google.com", "https://1.1.1.1"):
+        try:
+            req = urllib.request.Request(url, method="HEAD", headers={"User-Agent": "PocketDockClockSync/1.0"})
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                raw_date = resp.headers.get("Date")
+                if not raw_date:
+                    continue
+                server_dt = email.utils.parsedate_to_datetime(raw_date).astimezone(datetime.timezone.utc)
+                local_dt = datetime.datetime.now(datetime.timezone.utc)
+                skew = (server_dt - local_dt).total_seconds()
+                if abs(skew) <= max_skew_sec:
+                    return 0.0
+                target = server_dt.strftime("%Y-%m-%d %H:%M:%S")
+                res = subprocess.run(["date", "-u", "-s", target], capture_output=True, text=True)
+                if res.returncode == 0:
+                    print(f"[clock] fixed VM clock skew of {skew:+.1f}s -> {target} UTC")
+                    return skew
+                return None
+        except Exception:
+            continue
+    return None
+
+
 class TelegramMtprotoUploader:
     """Async Telethon client posting as a human admin so Serverless receives channel_post."""
 
@@ -111,6 +145,7 @@ class TelegramMtprotoUploader:
     async def connect(self) -> None:
         from telethon import TelegramClient
 
+        sync_clock_if_drifted()
         self._client = TelegramClient(self.session_name, self.api_id, self.api_hash)
         await self._client.connect()
         if not await self._client.is_user_authorized():
@@ -127,6 +162,7 @@ class TelegramMtprotoUploader:
     async def _reconnect(self) -> None:
         if self._client is None:
             return
+        sync_clock_if_drifted()
         try:
             await self._client.disconnect()
         except Exception:
