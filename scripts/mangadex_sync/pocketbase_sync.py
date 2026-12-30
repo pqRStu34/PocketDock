@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import time
 from typing import Any, Dict, List, Optional
 
 import requests
@@ -165,8 +166,16 @@ class PocketBaseClient:
                 "PocketBase requires pocketbase_url, pocketbase_email, and pocketbase_password in config.json"
             )
         self.session = session or requests.Session()
+        self._owns_session = session is None
         self.timeout = timeout
         self.token: str = ""
+
+    def _reset_connections(self) -> None:
+        if self._owns_session:
+            try:
+                self.session.close()
+            except Exception:
+                pass
 
     def _headers(self) -> Dict[str, str]:
         hdrs = {"Content-Type": "application/json"}
@@ -174,38 +183,72 @@ class PocketBaseClient:
             hdrs["Authorization"] = self.token
         return hdrs
 
-    def authenticate(self) -> None:
-        resp = self.session.post(
-            f"{self.base_url}/api/collections/_superusers/auth-with-password",
-            json={"identity": self.email, "password": self.password},
-            timeout=self.timeout,
-        )
-        if resp.status_code >= 400:
-            raise RuntimeError(f"PocketBase auth failed (HTTP {resp.status_code}): {resp.text[:300]}")
-        self.token = str(resp.json().get("token") or "")
-        if not self.token:
-            raise RuntimeError("PocketBase auth response missing token")
+    def authenticate(self, max_retries: int = 6) -> None:
+        for attempt in range(1, max_retries + 1):
+            try:
+                resp = self.session.post(
+                    f"{self.base_url}/api/collections/_superusers/auth-with-password",
+                    json={"identity": self.email, "password": self.password},
+                    timeout=self.timeout,
+                )
+            except (requests.ConnectionError, requests.Timeout, requests.exceptions.ChunkedEncodingError) as exc:
+                self._reset_connections()
+                if attempt == max_retries:
+                    raise
+                delay = min(30.0, 2.0 ** attempt)
+                print(f"[pb] auth connection error ({exc}); retrying in {delay:.0f}s ({attempt}/{max_retries})")
+                time.sleep(delay)
+                continue
+            if resp.status_code >= 500 and attempt < max_retries:
+                delay = min(30.0, 2.0 ** attempt)
+                print(f"[pb] auth HTTP {resp.status_code}; retrying in {delay:.0f}s ({attempt}/{max_retries})")
+                time.sleep(delay)
+                continue
+            if resp.status_code >= 400:
+                raise RuntimeError(f"PocketBase auth failed (HTTP {resp.status_code}): {resp.text[:300]}")
+            self.token = str(resp.json().get("token") or "")
+            if not self.token:
+                raise RuntimeError("PocketBase auth response missing token")
+            return
 
-    def _request(self, method: str, path: str, *, json_body: Any = None, retry_auth: bool = True) -> requests.Response:
+    def _request(
+        self,
+        method: str,
+        path: str,
+        *,
+        json_body: Any = None,
+        retry_auth: bool = True,
+        max_retries: int = 6,
+    ) -> requests.Response:
         if not self.token:
             self.authenticate()
-        resp = self.session.request(
-            method,
-            f"{self.base_url}{path}",
-            headers=self._headers(),
-            json=json_body,
-            timeout=self.timeout,
-        )
-        if resp.status_code == 401 and retry_auth:
-            self.authenticate()
-            resp = self.session.request(
-                method,
-                f"{self.base_url}{path}",
-                headers=self._headers(),
-                json=json_body,
-                timeout=self.timeout,
-            )
-        return resp
+        for attempt in range(1, max_retries + 1):
+            try:
+                resp = self.session.request(
+                    method,
+                    f"{self.base_url}{path}",
+                    headers=self._headers(),
+                    json=json_body,
+                    timeout=self.timeout,
+                )
+            except (requests.ConnectionError, requests.Timeout, requests.exceptions.ChunkedEncodingError) as exc:
+                self._reset_connections()
+                if attempt == max_retries:
+                    raise
+                delay = min(30.0, 2.0 ** attempt)
+                print(f"[pb] {method} {path} connection error ({exc}); retrying in {delay:.0f}s ({attempt}/{max_retries})")
+                time.sleep(delay)
+                continue
+            if resp.status_code == 401 and retry_auth:
+                self.authenticate()
+                return self._request(method, path, json_body=json_body, retry_auth=False, max_retries=max_retries)
+            if resp.status_code >= 500 and attempt < max_retries:
+                delay = min(30.0, 2.0 ** attempt)
+                print(f"[pb] {method} {path} HTTP {resp.status_code}; retrying in {delay:.0f}s ({attempt}/{max_retries})")
+                time.sleep(delay)
+                continue
+            return resp
+        raise RuntimeError(f"PocketBase exhausted retries for {method} {path}")
 
     def ensure_collections(self) -> List[str]:
         """Auto-create missing md_* collections in PocketBase."""

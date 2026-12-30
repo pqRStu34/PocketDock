@@ -4,11 +4,19 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import datetime
 import hashlib
 import json
+import signal
 import sys
+import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - non-POSIX fallback
+    fcntl = None  # type: ignore[assignment]
 
 from mal_client import MalResolver
 from mangadex_client import (
@@ -28,6 +36,10 @@ from telegram_mtproto import (
     build_page_caption,
     short_tag,
 )
+
+
+def ts() -> str:
+    return datetime.datetime.now().strftime("%H:%M:%S")
 
 
 def load_config(path: str) -> Dict[str, Any]:
@@ -212,6 +224,7 @@ async def upload_all_covers(
     sync_all_covers: bool = True,
     one_cover_per_volume: bool = True,
     cover_locales: Optional[List[str]] = None,
+    progress: Optional[Dict[str, int]] = None,
 ) -> None:
     manga_id = manga_obj["id"]
     orig_lang = str((manga_obj.get("attributes") or {}).get("originalLanguage") or "")
@@ -269,7 +282,14 @@ async def upload_all_covers(
                 continue
 
         url = md.cover_url(manga_id, filename)
-        img_bytes = md.download_bytes(url)
+        try:
+            img_bytes = md.download_bytes(url)
+        except Exception as exc:
+            status = getattr(getattr(exc, "response", None), "status_code", None)
+            if status in (404, 410):
+                print(f"[{ts()}] [warn] cover {idx}/{total} missing on CDN (HTTP {status}), skipping {manga_id}/{filename}")
+                continue
+            raise
         volume = cov.get("volume") or ""
         locale = cov.get("locale") or ""
         description = cov.get("description") or ""
@@ -309,8 +329,10 @@ async def upload_all_covers(
                     "tg_doc_id": doc_ref,
                 }
             )
+        if progress is not None:
+            progress["count"] = progress.get("count", 0) + 1
         print(
-            f"[tg] uploaded cover {idx}/{total} for {manga_id} "
+            f"[{ts()}] [tg] uploaded cover {idx}/{total} for {manga_id} "
             f"vol={volume or '-'} locale={locale or '-'} (msg_id={msg_id})"
         )
 
@@ -431,6 +453,7 @@ async def flush_manga_batch(
     edit_caption: bool,
     channel_id: int,
     update_cursor: bool = True,
+    progress: Optional[Dict[str, int]] = None,
 ) -> None:
     if not batch:
         return
@@ -447,7 +470,7 @@ async def flush_manga_batch(
         seq = db.next_seq("batch_seq")
         name = f"batch_manga_{seq:05d}.json"
         msg_id, _ = await tg.upload_json_batch("manga", name, {"kind": "manga", "items": records})
-        print(f"[tg] uploaded {len(records)} manga records in {name} (msg_id={msg_id})")
+        print(f"[{ts()}] [tg] uploaded {len(records)} manga records in {name} (msg_id={msg_id})")
 
     synced_count = 0
     for m, rec in zip(batch, records):
@@ -464,18 +487,21 @@ async def flush_manga_batch(
                 sync_all_covers=sync_all_covers,
                 one_cover_per_volume=one_cover_per_volume,
                 cover_locales=cover_locales,
+                progress=progress,
             )
         if pb is not None:
             pb.upsert_manga(rec)
             synced_count += 1
         db.mark_manga_batch([rec], msg_id, name or "pocketbase")
+        if progress is not None:
+            progress["count"] = progress.get("count", 0) + 1
         if update_cursor:
             created = (m.get("attributes") or {}).get("createdAt")
             if created:
                 db.set_state("manga_cursor_created_at", format_md_timestamp(created))
 
     if pb is not None and synced_count:
-        print(f"[pb] synced {synced_count} manga records into md_manga")
+        print(f"[{ts()}] [pb] synced {synced_count} manga records into md_manga")
 
 
 async def flush_chapter_batch(
@@ -527,7 +553,13 @@ def resolve_statuses(args: argparse.Namespace, cfg: Dict[str, Any]) -> List[str]
     return [str(s).strip().lower() for s in raw if str(s).strip()]
 
 
-async def run_sync(args: argparse.Namespace, cfg: Dict[str, Any]) -> None:
+async def run_sync(
+    args: argparse.Namespace,
+    cfg: Dict[str, Any],
+    *,
+    completed_years: Optional[Set[Optional[int]]] = None,
+    progress: Optional[Dict[str, int]] = None,
+) -> None:
     db = SyncDB(cfg.get("db_path", "state.db"))
     try:
         if args.mode == "status":
@@ -643,10 +675,13 @@ async def run_sync(args: argparse.Namespace, cfg: Dict[str, Any]) -> None:
                 for yr in year_slices:
                     if limit_total is not None and processed >= limit_total:
                         break
+                    if completed_years is not None and yr in completed_years:
+                        print(f"[{ts()}] [sync] year={yr} already finished in this session, skipping")
+                        continue
                     cursor = None if (args.mode == "test" or using_years) else db.get_state("manga_cursor_created_at")
                     label = str(yr) if yr is not None else "all"
                     print(
-                        f"[sync] querying publication year={label} "
+                        f"[{ts()}] [sync] querying publication year={label} "
                         f"statuses={statuses or ['all']} langs={langs}"
                     )
                     for m in md.iter_manga(
@@ -672,6 +707,7 @@ async def run_sync(args: argparse.Namespace, cfg: Dict[str, Any]) -> None:
                                 edit_caption=edit_caption,
                                 channel_id=channel_id,
                                 update_cursor=(not using_years),
+                                progress=progress,
                             )
                             buf.clear()
                         if limit_total is not None and processed >= limit_total:
@@ -687,12 +723,15 @@ async def run_sync(args: argparse.Namespace, cfg: Dict[str, Any]) -> None:
                             edit_caption=edit_caption,
                             channel_id=channel_id,
                             update_cursor=(not using_years),
+                            progress=progress,
                         )
                         buf.clear()
                     if using_years:
-                        print(f"[sync] finished year={label} (synced={processed}, skipped={skipped})")
+                        print(f"[{ts()}] [sync] finished year={label} (synced={processed}, skipped={skipped})")
+                        if completed_years is not None and (limit_total is None or processed < limit_total):
+                            completed_years.add(yr)
 
-                print(f"[sync] done (synced={processed}, skipped_already_done={skipped})")
+                print(f"[{ts()}] [sync] done (synced={processed}, skipped_already_done={skipped})")
 
             elif args.mode == "manga":
                 if not args.id:
@@ -708,6 +747,7 @@ async def run_sync(args: argparse.Namespace, cfg: Dict[str, Any]) -> None:
                     edit_caption=edit_caption,
                     channel_id=channel_id,
                     update_cursor=False,
+                    progress=progress,
                 )
                 mal_id, _ = mal.resolve(m)
                 ch_buf: List[Dict[str, Any]] = []
@@ -738,13 +778,111 @@ async def run_sync(args: argparse.Namespace, cfg: Dict[str, Any]) -> None:
                         tg, db, pb, ch_buf, mal_id, upload_tg_batches=upload_tg_batches
                     )
         except MangaDexBlockedError as exc:
-            print(f"[ABORT] {exc}", file=sys.stderr)
+            print(f"[{ts()}] [ABORT] {exc}", file=sys.stderr)
             raise SystemExit(2)
         finally:
             if tg is not None:
                 await tg.close()
     finally:
         db.close()
+
+
+def is_fatal_sync_error(exc: BaseException) -> bool:
+    """Return True for config/auth/block errors that retrying cannot fix."""
+    if isinstance(exc, (KeyboardInterrupt, SystemExit, MangaDexBlockedError)):
+        return True
+    if isinstance(exc, (FileNotFoundError, json.JSONDecodeError)):
+        return True
+    if isinstance(exc, ValueError):
+        msg = str(exc).lower()
+        # Telethon raises ValueError("Request was unsuccessful N time(s)") on network drops — retry that!
+        if "request was unsuccessful" in msg:
+            return False
+        if any(k in msg for k in ("requires ", "non-empty", "invalid literal", "missing")):
+            return True
+    msg = str(exc).lower()
+    if any(
+        needle in msg
+        for needle in (
+            "pocketbase auth failed (http 40",
+            "pocketbase auth response missing token",
+            "mtproto session not authorized",
+            "authkeyunregistered",
+            "sessionrevoked",
+        )
+    ):
+        return True
+    return False
+
+
+def acquire_instance_lock(lock_path: Path):
+    """Prevent two sync.py processes from colliding on state.db / .session."""
+    lock_file = open(lock_path, "a+", encoding="utf-8")
+    if fcntl is not None:
+        try:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            lock_file.close()
+            raise SystemExit(
+                f"[{ts()}] [lock] Another sync.py instance is already running ({lock_path}). Exiting."
+            )
+    lock_file.seek(0)
+    lock_file.truncate()
+    lock_file.write(f"{time.time():.0f}\n")
+    lock_file.flush()
+    return lock_file
+
+
+def _interruptible_sleep(seconds: float, stop_flag: Dict[str, bool], sleeper: Callable[[float], None] = time.sleep) -> bool:
+    """Sleep in 1s slices so SIGTERM/SIGINT exits immediately. Returns True if interrupted."""
+    remaining = max(0.0, float(seconds))
+    while remaining > 0:
+        if stop_flag.get("stop"):
+            return True
+        step = min(1.0, remaining)
+        sleeper(step)
+        remaining -= step
+    return bool(stop_flag.get("stop"))
+
+
+def run_with_supervisor(
+    runner: Callable[[Set[Optional[int]], Dict[str, int]], None],
+    *,
+    stop_flag: Optional[Dict[str, bool]] = None,
+    sleeper: Callable[[float], None] = time.sleep,
+    base_delay_sec: float = 15.0,
+    max_delay_sec: float = 120.0,
+) -> None:
+    """Keep re-running a resumable sync pass after transient errors until it completes."""
+    flag = stop_flag if stop_flag is not None else {"stop": False}
+    completed_years: Set[Optional[int]] = set()
+    progress: Dict[str, int] = {"count": 0}
+    consecutive_failures = 0
+
+    while not flag.get("stop"):
+        before = progress["count"]
+        try:
+            runner(completed_years, progress)
+            print(f"[{ts()}] [supervisor] Sync completed cleanly (total actions this run: {progress['count']}).")
+            return
+        except (KeyboardInterrupt, SystemExit):
+            raise
+        except Exception as exc:
+            if is_fatal_sync_error(exc):
+                print(f"[{ts()}] [supervisor] Fatal error, stopping: {exc}", file=sys.stderr)
+                raise
+            if progress["count"] > before:
+                consecutive_failures = 1
+            else:
+                consecutive_failures += 1
+            delay = min(max_delay_sec, base_delay_sec * (2 ** min(consecutive_failures - 1, 6)))
+            print(
+                f"[{ts()}] [supervisor] Transient error #{consecutive_failures}: {type(exc).__name__}: {exc}. "
+                f"Auto-resuming in {delay:.0f}s..."
+            )
+            if _interruptible_sleep(delay, flag, sleeper=sleeper):
+                print(f"[{ts()}] [supervisor] Stop requested, exiting cleanly.")
+                return
 
 
 def enable_ipv4_only() -> None:
@@ -773,11 +911,49 @@ def main() -> None:
     parser.add_argument("--year-to", type=int, default=None, help="End publication year (overrides config.json)")
     parser.add_argument("--status", default=None, help="Comma-separated statuses e.g. completed,ongoing")
     parser.add_argument("--yes", action="store_true", help="Confirm destructive action for --mode reset-db")
+    parser.add_argument("--once", action="store_true", help="Disable auto-restart supervisor and run a single pass")
     args = parser.parse_args()
     cfg = load_config(args.config)
     if cfg.get("force_ipv4", True):
         enable_ipv4_only()
-    asyncio.run(run_sync(args, cfg))
+
+    # Quick read-only / destructive commands skip the lock & supervisor loop.
+    if args.mode in ("status", "reset-db"):
+        asyncio.run(run_sync(args, cfg))
+        return
+
+    lock_path = Path(str(cfg.get("db_path", "state.db"))).with_suffix(".lock")
+    lock_file = acquire_instance_lock(lock_path)
+    stop_flag: Dict[str, bool] = {"stop": False}
+
+    def _handle_stop(signum, _frame):
+        print(f"[{ts()}] [supervisor] Received signal {signum}, stopping cleanly...")
+        stop_flag["stop"] = True
+        raise KeyboardInterrupt
+
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            signal.signal(sig, _handle_stop)
+        except Exception:
+            pass
+
+    try:
+        if args.once or args.mode == "test":
+            asyncio.run(run_sync(args, cfg))
+        else:
+            run_with_supervisor(
+                lambda done_years, prog: asyncio.run(
+                    run_sync(args, cfg, completed_years=done_years, progress=prog)
+                ),
+                stop_flag=stop_flag,
+            )
+    except KeyboardInterrupt:
+        print(f"[{ts()}] [supervisor] Stopped cleanly.")
+    finally:
+        try:
+            lock_file.close()
+        except Exception:
+            pass
 
 
 if __name__ == "__main__":

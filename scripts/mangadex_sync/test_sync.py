@@ -48,7 +48,15 @@ from mal_client import MalResolver
 from mangadex_client import MangaDexBlockedError, MangaDexClient, extract_primary_title
 from pocketbase_sync import PocketBaseClient, pb_record_id
 from rate_limiter import RateLimiter
-from sync import resolve_statuses, resolve_year_range, select_covers, should_skip_manga
+from sync import (
+    acquire_instance_lock,
+    is_fatal_sync_error,
+    resolve_statuses,
+    resolve_year_range,
+    run_with_supervisor,
+    select_covers,
+    should_skip_manga,
+)
 from sync_db import SyncDB, make_md_page_id
 from telegram_mtproto import (
     CAPTION_LIMIT,
@@ -537,6 +545,75 @@ class TestYearlyBatchAndAllCovers(unittest.TestCase):
             cover_locales=["en"],
         )
         self.assertEqual([c["cover_id"] for c in filtered], ["v1-en", "v3-en"])
+
+    def test_supervisor_recovers_until_done_and_stops_on_fatal(self) -> None:
+        import requests
+
+        attempts = {"n": 0}
+        slept = []
+
+        def flaky_runner(done_years, progress):
+            attempts["n"] += 1
+            if attempts["n"] == 1:
+                progress["count"] += 3
+                done_years.add(2020)
+                raise requests.ConnectionError("DNS flap")
+            if attempts["n"] == 2:
+                raise ValueError("Request was unsuccessful 6 time(s)")
+            self.assertIn(2020, done_years)
+            progress["count"] += 2
+
+        run_with_supervisor(
+            flaky_runner,
+            sleeper=slept.append,
+            base_delay_sec=2.0,
+            max_delay_sec=10.0,
+        )
+        self.assertEqual(attempts["n"], 3)
+        self.assertEqual(sum(slept), 6.0)  # 2s after #1 (progress reset), then 4s after #2
+
+        self.assertFalse(is_fatal_sync_error(ValueError("Request was unsuccessful 6 time(s)")))
+        self.assertTrue(is_fatal_sync_error(ValueError("PocketBase requires pocketbase_url")))
+        self.assertTrue(is_fatal_sync_error(RuntimeError("PocketBase auth failed (HTTP 400): bad")))
+
+        with self.assertRaises(MangaDexBlockedError):
+            run_with_supervisor(
+                lambda _y, _p: (_ for _ in ()).throw(MangaDexBlockedError("403")),
+                sleeper=slept.append,
+                base_delay_sec=1.0,
+            )
+
+    def test_instance_lock_blocks_second_process(self) -> None:
+        lock_path = Path(self.tmp.name) / "state.lock"
+        f1 = acquire_instance_lock(lock_path)
+        try:
+            with self.assertRaises(SystemExit):
+                acquire_instance_lock(lock_path)
+        finally:
+            f1.close()
+        # Once released, acquiring again succeeds.
+        f2 = acquire_instance_lock(lock_path)
+        f2.close()
+
+    def test_pocketbase_retries_transient_errors(self) -> None:
+        import requests
+        from unittest.mock import patch
+
+        sess = MagicMock()
+        r_502 = MagicMock(status_code=502, text="bad gateway")
+        r_ok = MagicMock(status_code=200)
+        r_ok.json.return_value = {"id": "abc"}
+        sess.request.side_effect = [
+            requests.ConnectionError("pb restarted"),
+            r_502,
+            r_ok,
+        ]
+        pb = PocketBaseClient("http://127.0.0.1:8090", "a@b.c", "pw", session=sess)
+        pb.token = "tok"
+        with patch("pocketbase_sync.time.sleep"):
+            rec = pb.get_record("md_manga", "m1")
+        self.assertEqual(rec, {"id": "abc"})
+        self.assertEqual(sess.request.call_count, 3)
 
 
 if __name__ == "__main__":
