@@ -642,6 +642,7 @@ async def run_sync(
                 api_id=int(cfg["telegram_api_id"]),
                 api_hash=str(cfg["telegram_api_hash"]),
                 session_name=str(cfg.get("telegram_session_name", "mangadex_uploader")),
+                session_string=str(cfg.get("telegram_string_session") or ""),
                 channel_id=channel_id,
                 limiter=tg_lim,
             )

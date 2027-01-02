@@ -133,10 +133,12 @@ class TelegramMtprotoUploader:
         session_name: str,
         channel_id: int,
         limiter: RateLimiter,
+        session_string: str = "",
     ) -> None:
         self.api_id = int(api_id)
         self.api_hash = str(api_hash)
         self.session_name = session_name
+        self.session_string = (session_string or "").strip()
         self.channel_id = int(channel_id)
         self.limiter = limiter
         self._client = None
@@ -170,7 +172,13 @@ class TelegramMtprotoUploader:
         from telethon import TelegramClient
 
         sync_clock_if_drifted()
-        self._client = TelegramClient(self.session_name, self.api_id, self.api_hash)
+        if self.session_string:
+            from telethon.sessions import StringSession
+
+            session_arg: Any = StringSession(self.session_string)
+        else:
+            session_arg = self.session_name
+        self._client = TelegramClient(session_arg, self.api_id, self.api_hash)
         await self._client.connect()
         if not await self._client.is_user_authorized():
             raise RuntimeError(
